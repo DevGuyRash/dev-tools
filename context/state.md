@@ -1,7 +1,6 @@
 # Active work
 
-- **Antigravity skill links** on `fix/agy-skills` await cross-family review and a signed Skills Sync release. Linux acceptance with npm skills 1.11.0 passes on the branch and fails with installed 0.2.0.
-
+- **Port Guard** (ADR 0151) is on `main` as source only. Its first release waits for the owner to start it. It needs the common `update` commands, the release registry entry, and acceptance with real Tailscale, Docker and UFW installations. No branch is open for these.
 - **Update All local planner**, branch `perf/update-all-local-plan` (ADR 0052): additive process-free selection, not a fast ordinary run. Pending fresh review, provider-owned evidence classification and comparative native process-to-settled-report / dashboard-to-dismiss acceptance.
 - Update All generic lock diagnostics, PR #116: source and controlled Linux CLI validation pass. One socket fixture remains blocked by the cloud sandbox and fails identically on baseline. Release and desktop installation remain pending; no installed product changed.
 
@@ -21,7 +20,7 @@
   - add a command that writes the default configuration;
   - use the shared update and release crates, then release the product;
   - move Update All's similar logic onto the same shared crate.
-- Skills Sync 0.2.1 is prepared in source and unpublished. The newest Skills Sync release is 0.2.0.
+- **Skills Sync 0.2.1** is prepared in source, including the shared Antigravity skills directory, and unpublished. The newest release is 0.2.0, whose check after applying fails with npm skills 1.11.0 when Antigravity is selected. Next: build and publish it as generation 7, then install it.
 - Dev Cache's native container cache stays off by default, and native Docker acceptance has not run (#41).
 - WSL, macOS and managed Windows installation acceptance remain open.
 - **Windows readiness.** The owner: "dev tools things are definitely meant to be hermetic and non-bespoke to any OS or machine" and "Dev Tools: make Windows tests pass under Wine". The Windows test programs of the user-facing products now pass under Wine (1,107 passing; the 3 `update-all` package-authority tests need a Python helper and a source checkout, which Wine cannot supply). The Windows overlay contract requires cooperating writers. An external editor can still race the final path replacement after validation. Keep managed updates disabled until the native installation authority is qualified.
