@@ -1125,15 +1125,7 @@ impl App {
             let missing_agents = if explicit_agents {
                 agents
                     .iter()
-                    .filter(|agent| {
-                        !(agent_visible(&installed_entry.agents, agent, scope)
-                            || (scope == "global"
-                                && agent.as_str() == "codex"
-                                && Self::global_canonical_skill_visible_to_codex(
-                                    &home_dir(),
-                                    &installed_entry.path,
-                                )))
-                    })
+                    .filter(|agent| !Self::agent_visible(installed_entry, agent, scope))
                     .cloned()
                     .collect::<Vec<_>>()
             } else if installed_entry.agents.is_empty() {
@@ -1820,6 +1812,8 @@ impl App {
         };
         Ok(entries
             .iter()
+            // Newer providers also list locked skills whose files are gone; those still need restoring.
+            .filter(|entry| entry.get("status").and_then(Value::as_str) != Some("missing"))
             .filter_map(|entry| {
                 let name = entry.get("name").and_then(Value::as_str)?.to_string();
                 let agents = entry
@@ -1850,6 +1844,27 @@ impl App {
                 })
             })
             .collect())
+    }
+
+    fn agent_visible(installed: &InstalledSkill, agent: &str, scope: &str) -> bool {
+        match agent {
+            // Which of the two names npm lists for a shared link depends on its version.
+            "antigravity" | "antigravity-cli" if scope == "global" => home_dir()
+                .join(ANTIGRAVITY_SKILLS)
+                .join(&installed.slug)
+                .join("SKILL.md")
+                .is_file(),
+            "codex"
+                if scope == "global"
+                    && Self::global_canonical_skill_visible_to_codex(
+                        &home_dir(),
+                        &installed.path,
+                    ) =>
+            {
+                true
+            }
+            _ => installed.agents.iter().any(|name| name == agent),
+        }
     }
 
     fn global_canonical_skill_visible_to_codex(home: &Path, raw_path: &str) -> bool {
@@ -2024,15 +2039,8 @@ impl App {
             for skill in desired {
                 let installed_skill = installed_by_slug.get(skill.slug.as_str());
                 for agent in &required_agents {
-                    let visible = installed_skill.is_some_and(|entry| {
-                        agent_visible(&entry.agents, agent, scope)
-                            || (scope == "global"
-                                && agent == "codex"
-                                && Self::global_canonical_skill_visible_to_codex(
-                                    &home_dir(),
-                                    &entry.path,
-                                ))
-                    });
+                    let visible = installed_skill
+                        .is_some_and(|entry| Self::agent_visible(entry, agent, scope));
                     if !visible {
                         failures.push(format!("{scope} skill {} is missing {agent}", skill.name));
                     }
@@ -2953,14 +2961,6 @@ fn codex_home_dir(home: &Path) -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".codex"))
-}
-
-// npm lists the CLI label only after its first run. Both names use the same global link.
-fn agent_visible(installed: &[String], requested: &str, scope: &str) -> bool {
-    let agy = |name: &str| matches!(name, "antigravity" | "antigravity-cli");
-    installed
-        .iter()
-        .any(|name| name == requested || (scope == "global" && agy(name) && agy(requested)))
 }
 
 fn agent_skill_dir(home: &Path, agent: &str) -> Option<AgentDir> {

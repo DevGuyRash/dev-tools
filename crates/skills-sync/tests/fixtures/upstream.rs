@@ -44,16 +44,26 @@ fn main() {
                 let path = entry.path();
                 if !path.join("SKILL.md").is_file() { continue; }
                 let name = entry.file_name().into_string().unwrap();
-                let agents = [(".claude/skills", "claude-code"), (".gemini/config/skills", "Antigravity")]
+                let mut agents = [(".claude/skills", "claude-code"), (".gemini/config/skills", "Antigravity")]
                     .iter()
                     .filter(|(dir, _)| fs::canonicalize(root.join(dir).join(&name)).ok() == fs::canonicalize(&path).ok())
                     .map(|(_, agent)| quoted(agent))
-                    .collect::<Vec<_>>().join(",");
+                    .collect::<Vec<_>>();
+                if home.join(".gemini/antigravity-cli").exists() { // npm 1.8 to 1.10 and 1.12 can name only the CLI, linked or not
+                    agents.retain(|agent| agent != "\"Antigravity\"");
+                    agents.push(quoted("Antigravity CLI"));
+                }
+                let agents = agents.join(",");
                 items.push(format!("{{\"name\":{},\"path\":{},\"agents\":[{}]}}", quoted(&name), quoted(path.to_str().unwrap()), agents));
             }
             let app = home.join(".codex/plugins/cache/example/skills/app-bundled");
             if app.join("SKILL.md").is_file() {
                 items.push(format!("{{\"name\":\"app-bundled\",\"path\":{},\"agents\":[\"codex\"]}}", quoted(app.to_str().unwrap())));
+            }
+            if let Ok(name) = fs::read_to_string(home.join("list-missing")) {
+                if !skills.join(&name).exists() {
+                    items.push(format!("{{\"name\":{},\"path\":null,\"agents\":[],\"status\":\"missing\"}}", quoted(&name)));
+                }
             }
             items.sort();
             println!("[{}]", items.join(","));

@@ -282,7 +282,7 @@ fn real_upstream_updates_restores_and_repairs_without_expanding_selection() {
 }
 
 #[test]
-#[ignore = "requires SKILLS_SYNC_ACCEPTANCE_NODE and SKILLS_SYNC_ACCEPTANCE_CLI for skills 1.11.0"]
+#[ignore = "requires SKILLS_SYNC_ACCEPTANCE_NODE and SKILLS_SYNC_ACCEPTANCE_CLI for skills 1.8.0 or newer"]
 fn real_antigravity_skill_update_and_link_repair() {
     let node = std::env::var("SKILLS_SYNC_ACCEPTANCE_NODE").unwrap();
     let cli = std::env::var("SKILLS_SYNC_ACCEPTANCE_CLI").unwrap();
@@ -292,8 +292,7 @@ fn real_antigravity_skill_update_and_link_repair() {
     let home = fixture.path();
     let cwd = home.join("project");
     fs::create_dir(&cwd).unwrap();
-    let version = run(&node, &[&cli], home, &cwd, &["--version"]);
-    assert_eq!(String::from_utf8_lossy(&version).trim(), "1.11.0");
+    fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap(); // the CLI has run here
     run(
         &node,
         &[&cli],
@@ -346,4 +345,7 @@ fn real_antigravity_skill_update_and_link_repair() {
         );
         assert!(fs::read_to_string(&skill).unwrap().contains("revision 2"));
     }
+    fs::remove_dir_all(home.join(".agents/skills/tracked")).unwrap();
+    run(&binary, &[], home, &cwd, &[&["sync"][..], &args].concat());
+    assert!(fs::read_to_string(&skill).unwrap().contains("revision 2"));
 }
