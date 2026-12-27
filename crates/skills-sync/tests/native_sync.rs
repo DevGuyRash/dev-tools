@@ -143,7 +143,13 @@ fn repair_restores_explicit_agent_links_without_reinstalling_payloads() {
 
 #[test]
 fn sync_updates_installed_tracking_restores_missing_and_preserves_other_owners() {
-    let fixture = Fixture::new();
+    updates_restores_and_preserves(&Fixture::new());
+    let newer_provider = Fixture::new(); // lists a locked skill whose files are gone
+    fs::write(newer_provider.home().join("list-missing"), "missing").unwrap();
+    updates_restores_and_preserves(&newer_provider);
+}
+
+fn updates_restores_and_preserves(fixture: &Fixture) {
     fixture.lock(&["tracked", "missing"]);
     let extra = fixture.home().join(".agents/skills/untracked");
     let app = fixture
@@ -654,4 +660,42 @@ fn repair_replaces_a_broken_agent_link_in_one_pass_without_upstream_add() {
         .join(".claude/skills/tracked/SKILL.md")
         .is_file());
     assert!(!fixture.calls().contains("\"add\""));
+}
+
+#[test]
+fn antigravity_clients_share_one_global_link_and_repair_existing_links() {
+    for agents in [
+        vec!["antigravity"],
+        vec!["antigravity-cli"],
+        vec!["antigravity", "antigravity-cli"],
+    ] {
+        for cli_has_run in [false, true] {
+            antigravity_link_is_repaired(&agents, cli_has_run);
+        }
+    }
+}
+
+fn antigravity_link_is_repaired(agents: &[&str], cli_has_run: bool) {
+    let fixture = Fixture::new();
+    if cli_has_run {
+        fs::create_dir_all(fixture.home().join(".gemini/antigravity-cli")).unwrap();
+    }
+    let mut args = vec!["repair", "--adopt-policy", "off", "--link-policy", "off"];
+    for agent in agents {
+        args.extend(["--agent", agent]);
+    }
+    let link = fixture.home().join(".gemini/config/skills/tracked");
+    let expected = fixture.home().join(".agents/skills/tracked");
+    let result = fixture.payload(&args);
+    assert_eq!(result["applied_agent_repairs"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::canonicalize(&link).unwrap(), expected);
+    assert!(!fixture.home().join(".gemini/antigravity").exists());
+    assert!(fixture.payload(&args)["planned_agent_repairs"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("missing", &link).unwrap();
+    fixture.payload(&args);
+    assert_eq!(fs::canonicalize(&link).unwrap(), expected);
 }

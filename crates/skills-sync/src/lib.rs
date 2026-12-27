@@ -1123,18 +1123,9 @@ impl App {
                 continue;
             }
             let missing_agents = if explicit_agents {
-                let installed_agents = installed_entry.agents.iter().collect::<BTreeSet<_>>();
                 agents
                     .iter()
-                    .filter(|agent| {
-                        !(installed_agents.contains(agent)
-                            || (scope == "global"
-                                && agent.as_str() == "codex"
-                                && Self::global_canonical_skill_visible_to_codex(
-                                    &home_dir(),
-                                    &installed_entry.path,
-                                )))
-                    })
+                    .filter(|agent| !Self::agent_visible(installed_entry, agent, scope))
                     .cloned()
                     .collect::<Vec<_>>()
             } else if installed_entry.agents.is_empty() {
@@ -1821,6 +1812,8 @@ impl App {
         };
         Ok(entries
             .iter()
+            // Newer providers also list locked skills whose files are gone; those still need restoring.
+            .filter(|entry| entry.get("status").and_then(Value::as_str) != Some("missing"))
             .filter_map(|entry| {
                 let name = entry.get("name").and_then(Value::as_str)?.to_string();
                 let agents = entry
@@ -1851,6 +1844,27 @@ impl App {
                 })
             })
             .collect())
+    }
+
+    fn agent_visible(installed: &InstalledSkill, agent: &str, scope: &str) -> bool {
+        match agent {
+            // Which of the two names npm lists for a shared link depends on its version.
+            "antigravity" | "antigravity-cli" if scope == "global" => home_dir()
+                .join(ANTIGRAVITY_SKILLS)
+                .join(&installed.slug)
+                .join("SKILL.md")
+                .is_file(),
+            "codex"
+                if scope == "global"
+                    && Self::global_canonical_skill_visible_to_codex(
+                        &home_dir(),
+                        &installed.path,
+                    ) =>
+            {
+                true
+            }
+            _ => installed.agents.iter().any(|name| name == agent),
+        }
     }
 
     fn global_canonical_skill_visible_to_codex(home: &Path, raw_path: &str) -> bool {
@@ -2025,15 +2039,8 @@ impl App {
             for skill in desired {
                 let installed_skill = installed_by_slug.get(skill.slug.as_str());
                 for agent in &required_agents {
-                    let visible = installed_skill.is_some_and(|entry| {
-                        entry.agents.iter().any(|visible| visible == agent)
-                            || (scope == "global"
-                                && agent == "codex"
-                                && Self::global_canonical_skill_visible_to_codex(
-                                    &home_dir(),
-                                    &entry.path,
-                                ))
-                    });
+                    let visible = installed_skill
+                        .is_some_and(|entry| Self::agent_visible(entry, agent, scope));
                     if !visible {
                         failures.push(format!("{scope} skill {} is missing {agent}", skill.name));
                     }
@@ -2870,6 +2877,8 @@ fn xdg_config_home(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".config"))
 }
 
+const ANTIGRAVITY_SKILLS: &str = ".gemini/config/skills";
+
 fn discover_agent_dirs(home: &Path, custom_dirs: &[PathBuf]) -> Vec<AgentDir> {
     let config_home = xdg_config_home(home);
     let claude_home = std::env::var_os("CLAUDE_CONFIG_DIR")
@@ -2896,6 +2905,10 @@ fn discover_agent_dirs(home: &Path, custom_dirs: &[PathBuf]) -> Vec<AgentDir> {
         },
         AgentDir {
             label: "antigravity".to_string(),
+            path: home.join(ANTIGRAVITY_SKILLS),
+        },
+        AgentDir {
+            label: "antigravity-legacy".to_string(),
             path: home.join(".gemini/antigravity/skills"),
         },
         AgentDir {
@@ -2957,7 +2970,7 @@ fn agent_skill_dir(home: &Path, agent: &str) -> Option<AgentDir> {
         .unwrap_or_else(|| home.join(".claude"));
     let path = match agent {
         "amp" => config_home.join("agents/skills"),
-        "antigravity" => home.join(".gemini/antigravity/skills"),
+        "antigravity" | "antigravity-cli" => home.join(ANTIGRAVITY_SKILLS),
         "claude-code" => claude_home.join("skills"),
         "cline" => home.join(".agents/skills"),
         "codex" => home.join(".agents/skills"),
