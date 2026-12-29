@@ -763,7 +763,10 @@ mod tests {
             command.pre_exec(|| {
                 let mut empty = std::mem::zeroed::<nix::libc::sigset_t>();
                 nix::libc::sigemptyset(&mut empty);
-                if nix::libc::sigprocmask(nix::libc::SIG_SETMASK, &empty, std::ptr::null_mut()) != 0
+                // An ignored SIGINT survives exec when the runner is a background job.
+                if nix::libc::signal(nix::libc::SIGINT, nix::libc::SIG_DFL) == nix::libc::SIG_ERR
+                    || nix::libc::sigprocmask(nix::libc::SIG_SETMASK, &empty, std::ptr::null_mut())
+                        != 0
                     || nix::libc::setsid() < 0
                     || nix::libc::ioctl(0, nix::libc::TIOCSCTTY, 0) != 0
                 {

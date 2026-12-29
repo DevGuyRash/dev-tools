@@ -419,30 +419,60 @@ An unexpected error occurred while executing the command:
 }
 
 #[test]
+#[ignore = "subprocess fixture for timeout_reaps_the_process_holding_the_capture_pipe"]
+fn capture_pipe_holder() {
+    use std::io::Write;
+
+    let mut out = std::io::stdout();
+    writeln!(out, "child-started").unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(15));
+}
+
+#[test]
+#[ignore = "subprocess fixture for timeout_reaps_the_process_holding_the_capture_pipe"]
+fn wait_for_capture_pipe_holder() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "tasks::windows_tests::capture_pipe_holder",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn timeout_reaps_the_process_holding_the_capture_pipe() {
     use crate::util::process::{process_exit_output, process_timed_out, run_capture};
     use std::time::{Duration, Instant};
 
-    // cmd waits for its own child. Killing only cmd leaves that child holding
-    // the inherited output pipe and blocks the reader until its sleep ends.
+    // The descendant alone prints the marker. Killing only its waiting parent
+    // leaves the inherited pipe open until the descendant finishes sleeping.
+    let executable = std::env::current_exe().unwrap();
     let started = Instant::now();
     let error = run_capture(
-        "cmd.exe",
+        executable.to_str().unwrap(),
         [
-            "/d",
-            "/c",
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Write-Output 'child-started'; Start-Sleep -Seconds 15",
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "tasks::windows_tests::wait_for_capture_pipe_holder",
         ],
         Some(Duration::from_secs(4)),
     )
     .expect_err("the child outlasts the deadline");
-    assert!(process_timed_out(&error));
-    assert!(process_exit_output(&error)
-        .unwrap()
-        .contains("child-started"));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    let elapsed = started.elapsed();
+    assert!(process_timed_out(&error), "expected timeout: {error:#}");
+    let output = process_exit_output(&error);
+    assert!(
+        output.is_some_and(|text| text.contains("child-started")),
+        "missing descendant output after {elapsed:?}: {output:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "capture took {elapsed:?}"
+    );
 }

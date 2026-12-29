@@ -6,10 +6,7 @@ const CONSUMER: &str = "generic_projection::plain_rust_consumer";
 
 #[test]
 fn installed_public_composition_projects_into_native_child() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_installed_user_only_validation_child(Some(exercise));
         return;
     }
@@ -607,10 +604,7 @@ fn assert_sessions_settled() {
 #[test]
 fn installed_projection_namespace_custody_diagnostic() {
     const CASE: &str = "generic_projection::installed_projection_namespace_custody_diagnostic";
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name != "dev-auth-test" {
+    let Some(user) = NativeUserSandbox::child_user() else {
         let sandbox = NativeUserSandbox::new();
         let output = bounded_output_with_timeout(
             sandbox
@@ -623,7 +617,7 @@ fn installed_projection_namespace_custody_diagnostic() {
         print!("{}", String::from_utf8_lossy(&output.stdout));
         assert!(output.stderr.is_empty(), "{output:?}");
         return;
-    }
+    };
     println!("effective uid={}", user.uid.as_raw());
     let mapping = fs::read("/proc/self/uid_map").unwrap();
     assert!(mapping.len() <= 4096);
@@ -666,10 +660,7 @@ const CONFIGURED_DRIVER: &str = "generic_projection::configured_admitted_driver"
 
 #[test]
 fn installed_configured_projection_keeps_native_consumer_authority() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_installed_user_only_validation_child(Some(exercise_configured));
         return;
     }
