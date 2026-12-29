@@ -53,7 +53,7 @@ fn exercise(paths: &dev_auth::setup::SetupPaths, root: &Path) {
     fs::set_permissions(&personal_config, fs::Permissions::from_mode(0o600)).unwrap();
 
     // Records what the real OpenSSH would use for the arguments Git passes.
-    let ssh = root.join("recording-ssh");
+    let ssh = root.join("recording ssh");
     let effective = root.join("effective-ssh-configuration");
     let offered = root.join("offered-agent-keys");
     fs::write(
@@ -107,7 +107,7 @@ git -c alias.nested='!unset $(git rev-parse --local-env-vars); git ls-remote ssh
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    let settings = effective
+    let mut settings = effective
         .lines()
         .filter(|line| {
             [
@@ -120,14 +120,18 @@ git -c alias.nested='!unset $(git rev-parse --local-env-vars); git ls-remote ssh
             .iter()
             .any(|setting| line.starts_with(setting))
         })
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<Vec<_>>();
+    settings.sort_unstable();
     assert_eq!(
-        settings.into_iter().collect::<Vec<_>>(),
+        settings,
         [
             "hostname direct.invalid",
             "hostname nested.invalid",
             "identitiesonly no",
+            "identitiesonly no",
             "identityfile none",
+            "identityfile none",
+            "preferredauthentications publickey",
             "preferredauthentications publickey",
         ],
         "stdout={} stderr={}",

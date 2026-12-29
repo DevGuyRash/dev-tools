@@ -3296,9 +3296,10 @@ pub fn exec_broker_git(arguments: &[OsString]) -> Result<()> {
         // OpenSSH's own files can replace SSH_AUTH_SOCK (IdentityAgent) and add
         // key files. An explicit configuration file also skips the system one.
         // Allowing only public keys leaves no password prompt to fall back to.
+        // Git passes this to a shell, so the path is quoted.
         format!(
-            "{} -F /dev/null -o IdentityFile=none -o PreferredAuthentications=publickey",
-            policy.programs.ssh
+            "'{}' -F /dev/null -o IdentityFile=none -o PreferredAuthentications=publickey",
+            policy.programs.ssh.replace('\'', r"'\''")
         )
     };
     let configuration = broker_git_configuration(profile, helper, ssh_keygen, &ssh_command);
