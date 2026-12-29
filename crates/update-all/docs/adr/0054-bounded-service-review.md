@@ -18,7 +18,7 @@ Extend ADR 0051 with a separate review deadline. Keep the same inventory, select
 
 ## Invariants
 
-Only a submitted selection can authorize requests. A timeout, disconnect or missing interactive terminal never authorizes a restart. Explicit skips, manual exclusions and display managers remain skipped. The review does not take additional scheduler slots or suspend other eligible work. A unit job reported canceled by systemctl is a failed request with that diagnostic, distinct from cancellation of Update All under ADR 0027.
+Only a submitted selection can authorize requests. A timeout, disconnect or missing interactive terminal never authorizes a restart. Explicit skips, manual exclusions and display managers remain skipped. Review prompts require both standard input and standard output to be terminals. The scheduler admits other ready work before service review, preserving the worker limit, dependencies and locks. When fail-fast is enabled, a deferral stops new work from starting. Cancellation retains the timing and completed unit observations. A unit job reported canceled by systemctl is a failed request with that diagnostic, distinct from cancellation of Update All under ADR 0027.
 
 ## Rejected alternatives
 
@@ -36,7 +36,7 @@ A review can expire while another prompt owns the terminal. Reviewing later runs
 
 ## Runtime acceptance
 
-Exercise an installed signed Linux build in an isolated terminal with simulated package, inventory and service providers. Verify an independent task finishes during review, an unanswered review and dashboard detachment defer the eligible units, and a fresh review restarts only selected fixtures once. Check the saved timings, unit outcomes and exit categories.
+Exercise an installed signed Linux build in an isolated terminal with simulated package, inventory and service providers. Verify ready work finishes first with one worker, a concurrent independent task finishes during review with two workers, an unanswered review and dashboard detachment defer the eligible units, and a fresh review restarts only selected fixtures once. Check the saved timings, unit outcomes and exit categories.
 
 ## Supersession conditions
 

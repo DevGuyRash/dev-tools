@@ -147,13 +147,21 @@ fn manual_restart_reason(unit: &str, policy: &BTreeSet<String>) -> Option<&'stat
     }
 }
 
-fn check(ctx: &SyncContext, id: &str) -> Result<()> {
-    if cancel::is_cancel_requested()
+pub(super) fn is_review(cmd: &CommandTask) -> bool {
+    cmd.report_parser == Some(BuiltinReportParser::ArchUpdateServices)
+        && cmd.program == "checkservices"
+}
+
+fn canceled(ctx: &SyncContext, id: &str) -> bool {
+    cancel::is_cancel_requested()
         || ctx
             .runtime_control
             .as_ref()
             .is_some_and(|c| c.should_cancel(id))
-    {
+}
+
+fn check(ctx: &SyncContext, id: &str) -> Result<()> {
+    if canceled(ctx, id) {
         return Err(crate::Cancelled.into());
     }
     ctx.ensure_run_evidence_healthy()
@@ -162,6 +170,7 @@ fn check(ctx: &SyncContext, id: &str) -> Result<()> {
 enum Decision {
     Submitted(Vec<String>),
     Deferred(&'static str),
+    Canceled,
 }
 
 fn choose(
@@ -200,9 +209,6 @@ fn choose(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-    }
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Ok(Decision::Deferred("no interactive terminal"));
     }
     let Some(_terminal) = ctx.terminal_lease(id, Some(deadline))? else {
         return Ok(EXPIRED);
@@ -338,6 +344,8 @@ pub(super) fn run(
     let review = Instant::now();
     let decision = if eligible.is_empty() {
         Decision::Submitted(vec![])
+    } else if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        Decision::Deferred("no interactive terminal")
     } else {
         let timeout = ctx
             .task_policies
@@ -352,11 +360,18 @@ pub(super) fn run(
                 timeout.as_secs()
             )),
         );
-        choose(ctx, &spec.id, &eligible, review + timeout)?
+        match choose(ctx, &spec.id, &eligible, review + timeout) {
+            Err(error) if error.is::<crate::Cancelled>() => Decision::Canceled,
+            answer => answer?,
+        }
     };
     let selection_ms = review.elapsed().as_millis();
     let (selected, deferred) = match decision {
         Decision::Submitted(selected) => (selected, None),
+        Decision::Canceled => {
+            result = TaskResult::canceled(&spec.label, "canceled during service review");
+            (vec![], None)
+        }
         Decision::Deferred(reason) => {
             result.details.push(format!("Service restarts deferred ({reason}). Review later with update-all --only builtin/yay,builtin/arch-update-services in a terminal."));
             (vec![], Some(reason))
@@ -369,7 +384,6 @@ pub(super) fn run(
             Some("Restarting selected services".into()),
         );
     }
-    check(ctx, &spec.id)?;
     if selected
         .iter()
         .any(|selected| !eligible.iter().any(|entry| &entry.unit == selected))
@@ -385,16 +399,33 @@ pub(super) fn run(
             (TaskReportStatus::Skipped, reason.to_owned())
         } else if let Some(reason) = deferred {
             (TaskReportStatus::Deferred, reason.into())
-        } else if selected.contains(&unit) {
+        } else if result.status == TaskStatus::Canceled && selected.is_empty() {
+            (
+                TaskReportStatus::Skipped,
+                "review canceled before submission".into(),
+            )
+        } else if !selected.contains(&unit) {
+            (TaskReportStatus::Skipped, "left pending".into())
+        } else if result.status == TaskStatus::Canceled || canceled(ctx, &spec.id) {
+            result.status = TaskStatus::Canceled;
+            (TaskReportStatus::Skipped, "canceled before restart".into())
+        } else {
             let attempt = Instant::now();
             let mut restart = cmd.clone();
             restart.program = "systemctl".into();
             restart.args = vec!["try-restart".into(), "--".into(), unit.clone()];
-            check(ctx, &spec.id)?;
+            ctx.ensure_run_evidence_healthy()?;
             before = ActiveProcess::observe(&unit, policy);
             let outcome = match execute(&restart) {
+                Ok(_) if canceled(ctx, &spec.id) => {
+                    result.status = TaskStatus::Canceled;
+                    (
+                        TaskReportStatus::Refreshed,
+                        "restart requested; verification canceled".into(),
+                    )
+                }
                 Ok(_) => {
-                    check(ctx, &spec.id)?;
+                    ctx.ensure_run_evidence_healthy()?;
                     after = ActiveProcess::observe(&unit, policy);
                     if matches!((&before, &after), (Some(a), Some(b)) if a.invocation != b.invocation && a.pid != b.pid)
                     {
@@ -409,7 +440,13 @@ pub(super) fn run(
                         )
                     }
                 }
-                Err(e) if e.is::<crate::Cancelled>() => return Err(e),
+                Err(e) if e.is::<crate::Cancelled>() => {
+                    result.status = TaskStatus::Canceled;
+                    (
+                        TaskReportStatus::Unconfirmed,
+                        "canceled during restart; outcome unknown".into(),
+                    )
+                }
                 Err(e) => {
                     result.status = TaskStatus::Failed;
                     let canceled = format!("Job for {unit} canceled.");
@@ -426,8 +463,6 @@ pub(super) fn run(
             };
             execution += attempt.elapsed();
             outcome
-        } else {
-            (TaskReportStatus::Skipped, "left pending".into())
         };
         rows.push(TaskReportRow {
             name: unit,
@@ -436,6 +471,11 @@ pub(super) fn run(
             after: after.map(|process| process.label()),
             note: Some(format!("{}; {note}", findings.reason().description())),
         });
+    }
+    if result.status == TaskStatus::Canceled && result.details.is_empty() {
+        result
+            .details
+            .push("Service restarts canceled by user".into());
     }
     if let Some(log) = &ctx.run_log {
         // A journal fault latches run failure. Keep any observed effects in the task result.
@@ -447,6 +487,7 @@ pub(super) fn run(
                 "selection_ms": selection_ms,
                 "execution_ms": execution.as_millis(),
                 "deferred_reason": deferred,
+                "canceled": result.status == TaskStatus::Canceled,
             }),
         );
     }

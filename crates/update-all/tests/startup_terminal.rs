@@ -53,12 +53,18 @@ impl Drop for SessionChild {
     }
 }
 
+enum TerminalIo {
+    Attached,
+    NoInput,
+    NoOutput,
+    BlockedOutput,
+}
+
 fn spawn_terminal(
     mut command: Command,
     rows: u16,
     cols: u16,
-    blocked_output: bool,
-    no_input: bool,
+    io: TerminalIo,
 ) -> (File, SessionChild) {
     let (master, slave) = unsafe {
         let (mut master, mut slave) = (-1, -1);
@@ -83,12 +89,14 @@ fn spawn_terminal(
     };
     let slave_fd = slave.as_raw_fd();
     command
-        .stdin(if no_input {
+        .stdin(if matches!(io, TerminalIo::NoInput) {
             Stdio::null()
         } else {
             Stdio::from(slave.try_clone().unwrap())
         })
-        .stdout(if blocked_output {
+        .stdout(if matches!(io, TerminalIo::NoOutput) {
+            Stdio::null()
+        } else if matches!(io, TerminalIo::BlockedOutput) {
             Stdio::piped()
         } else {
             Stdio::from(slave.try_clone().unwrap())
@@ -154,6 +162,7 @@ fn run_journey(
     let service = provider.is_some();
     let direct = outcome == "direct";
     let blocked_output = outcome == "blocked-output";
+    let redirected = matches!(outcome, "service-noninteractive" | "service-no-output");
     let nested = outcome == "nested";
     let bin = root.path().join("bin");
     let config = root.path().join("config/update-all");
@@ -167,7 +176,7 @@ set -eu
 printf '%s\n' "$*" >> "$FIXTURE_ROOT/sudo.log"
 read -r pid comm state parent group session tty rest < /proc/$$/stat
 identity="$parent $session $tty"
-if [ "$*" = '-v' ] || { { [ "$FIXTURE_OUTCOME" = blocked-output ] || [ "$FIXTURE_OUTCOME" = service-noninteractive ]; } && [ "$*" = '-n -v' ] && [ ! -f "$FIXTURE_ROOT/ticket" ]; }; then
+if [ "$*" = '-v' ] || { [ "$FIXTURE_PREAUTHORIZED" = 1 ] && [ "$*" = '-n -v' ] && [ ! -f "$FIXTURE_ROOT/ticket" ]; }; then
     printf '%s\n' "$identity" > "$FIXTURE_ROOT/ticket"
     exit 0
 fi
@@ -284,7 +293,11 @@ policy_key="tool_update"
             if direct { "" } else { "result_protocol=1" }
         ));
     }
-    if outcome == "service-unanswered" {
+    let independent = matches!(
+        outcome,
+        "service-unanswered" | "service-queued" | "service-fail-fast"
+    );
+    if independent {
         tasks.push_str(
             r#"
 [tasks."local/independent"]
@@ -295,6 +308,11 @@ command="independent"
 interactive=false
 "#,
         );
+        if outcome == "service-queued" {
+            tasks.push_str("after=[\"builtin/yay\"]\n");
+        } else if outcome == "service-fail-fast" {
+            tasks.push_str("after=[\"builtin/arch-update-services\"]\n");
+        }
     }
     fs::write(catalog.join("terminal.toml"), tasks).unwrap();
 
@@ -318,9 +336,11 @@ interactive=false
                 matches!(outcome, "service-quit" | "service-running-quit"),
                 if outcome == "service-detach" {
                     "[ui.dashboard]\nquit_behavior=\"detach\"\n"
-                } else if outcome == "service-noninteractive" {
+                } else if redirected {
                     "[updaters]\nprivilege_mode=\"required\"\n"
-                } else if outcome == "service-unanswered" {
+                } else if outcome == "service-fail-fast" {
+                    "[engine]\nfail_fast=true\n[tasks.service_review]\ntimeout_secs=1\n"
+                } else if matches!(outcome, "service-unanswered" | "service-queued") {
                     "[tasks.service_review]\ntimeout_secs=2\n"
                 } else if outcome == "service-managed" {
                     "[updaters]\nmanual_service_restarts=[\"first.service\"]\n"
@@ -349,6 +369,14 @@ interactive=false
         .env("UPDATE_ALL_PACMAN_DB_LOCK", &lock)
         .env("TERM", "xterm-256color")
         .env("FIXTURE_ROOT", root.path())
+        .env(
+            "FIXTURE_PREAUTHORIZED",
+            if redirected || blocked_output {
+                "1"
+            } else {
+                "0"
+            },
+        )
         .env("FIXTURE_OUTCOME", outcome)
         .args([
             "--ui",
@@ -356,9 +384,13 @@ interactive=false
             "--engine-mode",
             engine,
             "--jobs",
-            "2",
+            if outcome == "service-queued" {
+                "1"
+            } else {
+                "2"
+            },
             "--only",
-            if outcome == "service-unanswered" {
+            if independent {
                 "builtin/yay,builtin/arch-update-services,local/independent"
             } else if service {
                 "builtin/yay,builtin/arch-update-services"
@@ -372,8 +404,12 @@ interactive=false
         command,
         30,
         100,
-        blocked_output,
-        outcome == "service-noninteractive",
+        match outcome {
+            "blocked-output" => TerminalIo::BlockedOutput,
+            "service-noninteractive" => TerminalIo::NoInput,
+            "service-no-output" => TerminalIo::NoOutput,
+            _ => TerminalIo::Attached,
+        },
     );
     let mut screen = vt100::Parser::new(30, 100, 0);
     let started = Instant::now();
@@ -381,6 +417,7 @@ interactive=false
     let mut stdout_drain = None;
     let mut artifact_before_stdout_drain = false;
     let (mut questions, mut cursor_queries, mut cancelled) = (0, 0, false);
+    let mut stopped_second = false;
     let status = loop {
         let mut chunk = [0; 8192];
         if let Ok(length) = master.read(&mut chunk) {
@@ -450,6 +487,7 @@ interactive=false
                 }
             }
             let keys: &[u8] = match outcome {
+                "service-queued" | "service-fail-fast" => b"",
                 "service-unanswered" => {
                     fs::write(root.path().join("review-open"), "").unwrap();
                     b""
@@ -459,11 +497,18 @@ interactive=false
                 "service-skip" | "service-warnings" => b"s",
                 "service-plain" => b"1 9\n2 2\n",
                 "service-managed" if ui == "plain" => b"1 9\n0\n",
-                "service-managed" => b"a\r",
+                "service-managed" | "service-mid-cancel" => b"a\r",
                 _ => b"j \r",
             };
             master.write_all(keys).unwrap();
             cancelled = true;
+        }
+        if outcome == "service-mid-cancel"
+            && !stopped_second
+            && root.path().join("second-running").exists()
+        {
+            master.write_all(b"q").unwrap();
+            stopped_second = true;
         }
         let prompts = output.matches("Native question? ").count();
         while questions < prompts && questions < count {
@@ -504,8 +549,14 @@ interactive=false
         | "service-before-only"
         | "service-after-only"
         | "service-plain" => 0,
-        "service-unanswered" | "service-eof" | "service-noninteractive" | "service-detach" => 2,
-        "cancel" | "service-quit" | "service-running-quit" => 3,
+        "service-unanswered"
+        | "service-eof"
+        | "service-noninteractive"
+        | "service-detach"
+        | "service-no-output"
+        | "service-queued"
+        | "service-fail-fast" => 2,
+        "cancel" | "service-quit" | "service-running-quit" | "service-mid-cancel" => 3,
         _ => 1,
     };
     assert_eq!(
@@ -616,7 +667,13 @@ interactive=false
         };
         if matches!(
             outcome,
-            "service-unanswered" | "service-eof" | "service-noninteractive" | "service-detach"
+            "service-unanswered"
+                | "service-eof"
+                | "service-noninteractive"
+                | "service-detach"
+                | "service-no-output"
+                | "service-queued"
+                | "service-fail-fast"
         ) {
             let services = task("builtin/arch-update-services");
             let rows = &services["report_sections"][0]["rows"];
@@ -630,7 +687,19 @@ interactive=false
                 .contains("update-all --only"));
             assert!(!effects.exists() && reads.is_empty());
             assert_eq!(timing()["execution_ms"], 0);
-            if outcome == "service-unanswered" {
+            if redirected {
+                assert!(!events.contains("service_restart_requested"));
+                assert!(!events.contains("Awaiting service restart selection"));
+                assert!(!output.contains("Restart services?"));
+            }
+            if outcome == "service-fail-fast" {
+                assert_eq!(task("local/independent")["status"], "canceled");
+                assert!(task("local/independent")["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("fail-fast"));
+                assert!(!root.path().join("independent-done").exists());
+            } else if matches!(outcome, "service-queued" | "service-unanswered") {
                 assert_eq!(timing()["deferred_reason"], "review timed out");
                 assert!(root.path().join("independent-done").exists());
                 assert_eq!(task("local/independent")["status"], "completed");
@@ -645,13 +714,29 @@ interactive=false
                     .position(|e| e["kind"] == "service_restart_timing")
                     .unwrap();
                 assert!(done < end);
+                let review = journal
+                    .iter()
+                    .position(|e| {
+                        e["payload"]["detail"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("Awaiting service restart selection"))
+                    })
+                    .unwrap();
+                if outcome == "service-queued" {
+                    assert!(
+                        done < review,
+                        "queued work should finish before admitting the review"
+                    );
+                } else {
+                    assert!(review < done);
+                }
                 let wait = timing()["selection_ms"].as_u64().unwrap();
                 assert!((2000..10000).contains(&wait));
                 assert!(artifact["tasks_elapsed_ms"].as_u64().unwrap() >= wait);
             } else {
                 assert_eq!(
                     timing()["deferred_reason"],
-                    if outcome != "service-noninteractive" {
+                    if !redirected {
                         "review disconnected"
                     } else {
                         "no interactive terminal"
@@ -661,6 +746,29 @@ interactive=false
             return;
         }
         assert!(cancelled, "service test never sent input: {output}");
+        if matches!(outcome, "service-quit" | "service-mid-cancel") {
+            let services = task("builtin/arch-update-services");
+            assert_eq!(services["status"], "canceled");
+            assert_eq!(timing()["canceled"], true);
+            assert!(timing()["selection_ms"].is_number());
+            if outcome == "service-mid-cancel" {
+                assert_eq!(artifact["status"], "canceled");
+                assert!(stopped_second);
+                assert_eq!(reads, "first.service\nfirst.service\nsecond.service\n");
+                let rows = &services["report_sections"][0]["rows"];
+                assert_eq!(rows[0]["name"], "first.service");
+                assert_eq!(rows[0]["status"], "updated");
+                assert_eq!(rows[1]["status"], "skipped");
+                assert_eq!(rows[2]["status"], "unconfirmed");
+                assert!(timing()["execution_ms"].as_u64().unwrap() > 0);
+                assert_eq!(
+                    fs::read_to_string(effects).unwrap(),
+                    "try-restart\n--\nfirst.service\ntry-restart\n--\nsecond.service\n"
+                );
+                return;
+            }
+            assert_eq!(timing()["execution_ms"], 0);
+        }
         if outcome == "service-running-quit" {
             let pid = fs::read_to_string(root.path().join("scanning-pid")).unwrap();
             assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
@@ -1092,6 +1200,11 @@ fn service_review_defers_unanswered_or_disconnected_choices_and_never_replays_ca
         ("plain", "service-unanswered"),
         ("plain", "service-eof"),
         ("plain", "service-noninteractive"),
+        ("dashboard", "service-noninteractive"),
+        ("dashboard", "service-no-output"),
+        ("dashboard", "service-queued"),
+        ("dashboard", "service-fail-fast"),
+        ("dashboard", "service-mid-cancel"),
         ("dashboard", "service-canceled-job"),
         ("dashboard", "service-detach"),
     ] {

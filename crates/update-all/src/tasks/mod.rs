@@ -4069,9 +4069,7 @@ fn run_command_task_inner(
         policy.retries = 0;
         policy.retry_backoff = Duration::ZERO;
     }
-    if cmd.report_parser == Some(BuiltinReportParser::ArchUpdateServices)
-        && cmd.program == "checkservices"
-    {
+    if services::is_review(&cmd) {
         return services::run(ctx, spec, &cmd, &policy);
     }
     let execution_path = interactive_execution_path(ctx.host_os, &cmd);
@@ -10515,6 +10513,7 @@ fn next_ready_task(
     done: &BTreeMap<String, TaskResult>,
     busy_resources: &BTreeSet<String>,
 ) -> Option<(String, TaskSpec)> {
+    let mut review = None;
     for (id, spec) in pending {
         if !spec.resource_locks.is_disjoint(busy_resources) {
             continue;
@@ -10534,10 +10533,16 @@ fn next_ready_task(
             }
         }
         if deps_ready {
-            return Some((id.clone(), spec.clone()));
+            // Use a free worker for other ready work before admitting a task
+            // that can wait for consent. Keep the same lock and dependency gates.
+            if matches!(&spec.kind, TaskKind::Command(cmd) if services::is_review(cmd)) {
+                review.get_or_insert((id, spec));
+            } else {
+                return Some((id.clone(), spec.clone()));
+            }
         }
     }
-    None
+    review.map(|(id, spec)| (id.clone(), spec.clone()))
 }
 
 fn dependency_ready(task_id: &str, dep_id: &str, dep_result: &TaskResult) -> bool {
