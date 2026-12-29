@@ -35,39 +35,47 @@ const BINARY_BUILD_TIMEOUT: Duration = Duration::from_secs(1_800);
 #[derive(Debug, Args)]
 pub(crate) struct SetBuildArgs {
     #[arg(long)]
-    source_root: PathBuf,
+    pub(super) source_root: PathBuf,
     #[arg(long)]
-    source_commit: String,
+    pub(super) source_commit: String,
     #[arg(long)]
-    git: PathBuf,
+    pub(super) git: PathBuf,
     #[arg(long)]
-    cargo: PathBuf,
+    pub(super) cargo: PathBuf,
     #[arg(long)]
-    cargo_home: PathBuf,
+    pub(super) cargo_home: PathBuf,
     #[arg(long)]
-    target: String,
+    pub(super) target: String,
     #[arg(long = "product")]
-    products: Vec<String>,
+    pub(super) products: Vec<String>,
     /// Include an independently built Windows MSVC candidate for a selected product.
     #[arg(long = "windows-artifact", value_name = "PRODUCT=/ABSOLUTE/PATH")]
-    windows_artifacts: Vec<String>,
+    pub(super) windows_artifacts: Vec<String>,
     #[arg(long = "manifest-generation", required = true)]
-    manifest_generations: Vec<String>,
+    pub(super) manifest_generations: Vec<String>,
     #[arg(long)]
-    root_document: PathBuf,
+    pub(super) root_document: PathBuf,
     #[arg(long)]
-    trusted_root_public_key: PathBuf,
+    pub(super) trusted_root_public_key: PathBuf,
     #[arg(long)]
-    release_key_id: String,
+    pub(super) release_key_id: String,
     #[arg(long)]
-    signer: PathBuf,
+    pub(super) signer: PathBuf,
     #[arg(long)]
-    signer_profile: String,
+    pub(super) signer_profile: String,
     #[arg(long)]
-    output: PathBuf,
+    pub(super) output: PathBuf,
 }
 
 pub(crate) fn build_release_set(arguments: SetBuildArgs) -> Result<()> {
+    let result = construct(arguments)?;
+    serde_json::to_writer(std::io::stdout().lock(), &result)
+        .context("write release-set build result")?;
+    println!();
+    Ok(())
+}
+
+pub(super) fn construct(arguments: SetBuildArgs) -> Result<serde_json::Value> {
     validate_public_inputs(&arguments)?;
     let products = selected_products(&arguments.products)?;
     for product in &products {
@@ -229,7 +237,7 @@ pub(crate) fn build_release_set(arguments: SetBuildArgs) -> Result<()> {
     fs::remove_file(&staged_trusted_root).context("remove private staged trust copy")?;
     publish_new_directory(&staged, &arguments.output)?;
     sync_directory(output_parent).context("persist constructed release set")?;
-    let result = json!({
+    Ok(json!({
         "schema": "release-admin-set-build-v1",
         "source_commit": arguments.source_commit,
         "source_date_epoch": source_timestamp,
@@ -237,11 +245,7 @@ pub(crate) fn build_release_set(arguments: SetBuildArgs) -> Result<()> {
         "products": summaries,
         "output": arguments.output,
         "controlled_build": windows_artifacts.is_empty(),
-    });
-    serde_json::to_writer(std::io::stdout().lock(), &result)
-        .context("write release-set build result")?;
-    println!();
-    Ok(())
+    }))
 }
 
 fn windows_artifacts<'a>(
@@ -295,7 +299,7 @@ fn validate_public_inputs(arguments: &SetBuildArgs) -> Result<()> {
     Ok(())
 }
 
-fn selected_products(values: &[String]) -> Result<Vec<&str>> {
+pub(super) fn selected_products(values: &[String]) -> Result<Vec<&str>> {
     if values.is_empty() {
         return Ok(PRODUCTS.to_vec());
     }
@@ -441,7 +445,10 @@ fn source_timestamp(
         .context("Git source timestamp is invalid")
 }
 
-fn product_versions(checkout: &Path, products: &[&str]) -> Result<BTreeMap<String, String>> {
+pub(super) fn product_versions(
+    checkout: &Path,
+    products: &[&str],
+) -> Result<BTreeMap<String, String>> {
     let mut versions = BTreeMap::new();
     for product in products {
         let manifest = checkout.join("crates").join(product).join("Cargo.toml");

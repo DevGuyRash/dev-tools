@@ -1,5 +1,27 @@
 # Release Admin
 
+## Release one product
+
+Use a clean checkout at the full commit already merged into the fetched `origin/main`. Check the release version in that commit and complete the product's native acceptance before publishing. In the approved release workload, run the command from the checkout root. For example, to release Dev Auth with an existing host settings file, run
+
+```sh
+release-admin set release dev-auth "$(git rev-parse HEAD)" --settings "$HOME/.config/release-admin/host.toml" --publish
+```
+
+The command accepts every product supported by `set build`. It reads the version from the selected package, checks the signed root in the checkout against the approved public key, selects the single active release key and derives the next generation from the latest stable signed product manifest. It builds twice in separate locked, offline build directories and compares the exact trees. It then authenticates the product, source, version, target set and artifact bytes again before the existing publisher checks admission, origin and signing identity. It does not execute the versioned output under an asset name. For a paired release, pass `--windows-artifact /absolute/path/to/candidate.exe` on the first run after [Windows qualification](#windows-x86-64-release-candidates).
+
+Omit `--publish` to stop after verification. Signing still requires an approved signer. For an offline rehearsal, supply `--previous-manifest /absolute/path/to/previous-stable.json` with a signed predecessor for the same product. Publication always checks the live release. After interrupted publication, repeat the original command with `--resume` and omit any Windows input. Both retained directories must still be present, identical and valid. The retry does not rebuild or sign a new manifest. An already visible version must match the retained manifest. The publisher refuses drafts, partial uploads and conflicting releases. Reconcile those on GitHub against the verified files before retrying. A previously published Windows target must be retained. If only one build finished, keep that workspace for diagnosis and start in a fresh private directory.
+
+### Host settings
+
+Create this reviewed TOML file outside the checkout. Supply absolute paths for the release host. The workspace and offline Cargo home must be existing canonical owner-only directories. The Cargo executable selects the toolchain directory. Populate the dependency cache from the reviewed lockfile before the release. Keep credentials out of this file and the build environment.
+
+Run `release-admin set release-settings --output /absolute/path/to/host.toml` to create the template without overwriting an existing file. Replace all example values before use. A new private directory can be selected with `--workspace` without modifying the settings.
+
+The build uses the resolved signer. Publication retains the exact same-name workload launchers. For Dev Auth v3, use the admitted workload name for `signer_profile`. Check both origin URLs in the workload. Dev Auth 0.5.10 excludes personal SSH agents from workload Git. The one-command publisher requires `https://github.com/FutureDevGuys/dev-tools.git` for fetch and push. Before building and again at publication it checks workload admission, the repository URLs and ancestry against the current remote main. Fetch main before starting. Confirm write access with `git push --dry-run https://github.com/FutureDevGuys/dev-tools.git HEAD:refs/heads/dev-auth-access-check` inside the workload. This transport still awaits a successful workload dry run under #224. A personal shell's successful push does not establish workload access.
+
+## Individual operations
+
 `release-admin completion bash|zsh|fish|elvish|powershell` prints a static script from the implemented command definitions. It does not load release inputs, consult credentials, invoke external commands or install shell startup configuration. The shared renderer and native-shell acceptance boundaries are described in [ADR 0012](adr/0012-static-product-completion-rendering.md).
 
 All binary manifest construction uses shared `dev-tools-product-v2`. Verification and idempotent publication retain the exact already-published Dev Auth `0.3.11` source-bound `dev-auth-product-v2` exception; there is no legacy constructor or general schema-downgrade option. The bounded compatibility contract is specified in [ADR 0003](adr/0003-native-release-administration-and-separated-authority.md).
