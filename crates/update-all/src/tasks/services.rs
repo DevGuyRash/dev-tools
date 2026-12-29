@@ -147,56 +147,90 @@ fn manual_restart_reason(unit: &str, policy: &BTreeSet<String>) -> Option<&'stat
     }
 }
 
-fn check(ctx: &SyncContext, id: &str) -> Result<()> {
-    if cancel::is_cancel_requested()
+pub(super) fn is_review(cmd: &CommandTask) -> bool {
+    cmd.report_parser == Some(BuiltinReportParser::ArchUpdateServices)
+        && cmd.program == "checkservices"
+}
+
+fn canceled(ctx: &SyncContext, id: &str) -> bool {
+    cancel::is_cancel_requested()
         || ctx
             .runtime_control
             .as_ref()
             .is_some_and(|c| c.should_cancel(id))
-    {
+}
+
+fn check(ctx: &SyncContext, id: &str) -> Result<()> {
+    if canceled(ctx, id) {
         return Err(crate::Cancelled.into());
     }
     ctx.ensure_run_evidence_healthy()
 }
 
-fn choose(ctx: &SyncContext, id: &str, units: &[ServiceRestartCandidate]) -> Result<Vec<String>> {
+enum Decision {
+    Submitted(Vec<String>),
+    Deferred(&'static str),
+    Canceled,
+}
+
+fn choose(
+    ctx: &SyncContext,
+    id: &str,
+    units: &[ServiceRestartCandidate],
+    deadline: Instant,
+) -> Result<Decision> {
+    const EXPIRED: Decision = Decision::Deferred("review timed out");
+    const DISCONNECTED: Decision = Decision::Deferred("review disconnected");
     if !ctx.emit_plain {
-        if let Some(tx) = &ctx.event_tx {
-            let (reply, receive) = mpsc::channel();
-            if tx
-                .send(DashboardEvent::ServiceRestartRequested {
-                    id: id.into(),
-                    units: units.to_vec(),
-                    reply,
-                })
-                .is_ok()
-            {
-                loop {
-                    check(ctx, id)?;
-                    match receive.recv_timeout(Duration::from_millis(100)) {
-                        Ok(answer) => return Ok(answer),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    }
-                }
+        let Some(tx) = &ctx.event_tx else {
+            return Ok(DISCONNECTED);
+        };
+        let (reply, receive) = mpsc::channel();
+        if tx
+            .send(DashboardEvent::ServiceRestartRequested {
+                id: id.into(),
+                units: units.to_vec(),
+                reply,
+            })
+            .is_err()
+        {
+            return Ok(DISCONNECTED);
+        }
+        loop {
+            check(ctx, id)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(EXPIRED);
+            }
+            match receive.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                Ok(answer) if Instant::now() < deadline => return Ok(Decision::Submitted(answer)),
+                Ok(_) => return Ok(EXPIRED),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(DISCONNECTED),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-        return Ok(vec![]);
     }
-    let _terminal = ctx.terminal_lease(id)?;
+    let Some(_terminal) = ctx.terminal_lease(id, Some(deadline))? else {
+        return Ok(EXPIRED);
+    };
     for (i, unit) in units.iter().enumerate() {
         crate::ua_outln!("{}  {}  ({})", i + 1, unit.unit, unit.reason.description());
-    }
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        return Ok(vec![]);
     }
     loop {
         crate::ua_outln!(
             "Restart services? Enter numbers separated by spaces, 0 for all, or Enter to skip."
         );
-        let answer = read_answer(ctx, id)?;
+        let answer = read_answer(ctx, id, deadline)?;
+        if Instant::now() >= deadline {
+            return Ok(EXPIRED);
+        }
+        let Some(answer) = answer else {
+            return Ok(DISCONNECTED);
+        };
         if answer.trim() == "0" {
-            return Ok(units.iter().map(|entry| entry.unit.clone()).collect());
+            return Ok(Decision::Submitted(
+                units.iter().map(|entry| entry.unit.clone()).collect(),
+            ));
         }
         let selected: Option<Vec<_>> = answer
             .split_whitespace()
@@ -207,18 +241,19 @@ fn choose(ctx: &SyncContext, id: &str, units: &[ServiceRestartCandidate]) -> Res
             })
             .collect();
         if let Some(selection) = selected {
-            return Ok(selection);
+            return Ok(Decision::Submitted(selection));
         }
         crate::ua_outln!("Invalid selection. No services have been restarted.");
     }
 }
 
-fn read_answer(ctx: &SyncContext, id: &str) -> Result<String> {
-    check(ctx, id)?;
-    let mut answer = String::new();
-    #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+fn read_answer(ctx: &SyncContext, id: &str, deadline: Instant) -> Result<Option<String>> {
     loop {
         check(ctx, id)?;
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
         let mut input = libc::pollfd {
             fd: libc::STDIN_FILENO,
             events: libc::POLLIN,
@@ -228,20 +263,35 @@ fn read_answer(ctx: &SyncContext, id: &str) -> Result<String> {
         #[allow(unsafe_code)]
         let ready = unsafe { libc::poll(&mut input, 1, 100) };
         if ready > 0 {
-            if input.revents & libc::POLLIN == 0 {
-                return Ok(String::new());
+            if input.revents != libc::POLLIN {
+                return Ok(None);
             }
-            break;
+            // A canonical Linux terminal returns at most one 4096-byte line.
+            // EOF after partial digits must not count as a submitted choice.
+            let mut line = [0u8; 4096];
+            // SAFETY: the lease owns terminal input and line is writable for its full length.
+            #[allow(unsafe_code)]
+            let n = unsafe { libc::read(input.fd, line.as_mut_ptr().cast(), line.len()) };
+            if n <= 0 || line[n as usize - 1] != b'\n' {
+                return Ok(None);
+            }
+            return Ok(Some(
+                String::from_utf8_lossy(&line[..n as usize]).into_owned(),
+            ));
         }
         if ready < 0 {
             let error = std::io::Error::last_os_error();
             if error.kind() != std::io::ErrorKind::Interrupted {
-                return Err(error.into());
+                return Ok(None);
             }
         }
     }
-    std::io::stdin().read_line(&mut answer)?;
-    Ok(answer)
+}
+
+// The scanner is Linux-only. Never fall back to unbounded terminal input.
+#[cfg(not(target_os = "linux"))]
+fn read_answer(_: &SyncContext, _: &str, _: Instant) -> Result<Option<String>> {
+    Ok(None)
 }
 
 pub(super) fn run(
@@ -266,7 +316,9 @@ pub(super) fn run(
             CommandReplayPolicy::Never,
         )
     };
+    let started = Instant::now();
     let units = inventory(&execute(cmd)?)?;
+    let inventory_ms = started.elapsed().as_millis();
     let mut result = TaskResult::completed(&spec.label);
     if units.is_empty() {
         result.details.push("No pending service restarts".into());
@@ -289,33 +341,91 @@ pub(super) fn run(
             reason: findings.reason(),
         })
         .collect();
-    let selected = if eligible.is_empty() {
-        vec![]
+    let review = Instant::now();
+    let decision = if eligible.is_empty() {
+        Decision::Submitted(vec![])
+    } else if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        Decision::Deferred("no interactive terminal")
     } else {
-        choose(ctx, &spec.id, &eligible)?
+        let timeout = ctx
+            .task_policies
+            .by_key("service_review", TaskPolicy::new(120, 0, 0))
+            .timeout
+            .min(Duration::from_secs(300));
+        ctx.set_task_state(
+            &spec.id,
+            TaskState::Running,
+            Some(format!(
+                "Awaiting service restart selection ({}s limit)",
+                timeout.as_secs()
+            )),
+        );
+        match choose(ctx, &spec.id, &eligible, review + timeout) {
+            Err(error) if error.is::<crate::Cancelled>() => Decision::Canceled,
+            answer => answer?,
+        }
     };
-    check(ctx, &spec.id)?;
+    let selection_ms = review.elapsed().as_millis();
+    let (selected, deferred) = match decision {
+        Decision::Submitted(selected) => (selected, None),
+        Decision::Canceled => {
+            result = TaskResult::canceled(&spec.label, "canceled during service review");
+            (vec![], None)
+        }
+        Decision::Deferred(reason) => {
+            result.details.push(format!("Service restarts deferred ({reason}). Review later with update-all --only builtin/yay,builtin/arch-update-services in a terminal."));
+            (vec![], Some(reason))
+        }
+    };
+    if !selected.is_empty() {
+        ctx.set_task_state(
+            &spec.id,
+            TaskState::Running,
+            Some("Restarting selected services".into()),
+        );
+    }
     if selected
         .iter()
         .any(|selected| !eligible.iter().any(|entry| &entry.unit == selected))
     {
         bail!("selection outside service inventory");
     }
+    let mut execution = Duration::ZERO;
     let mut rows = Vec::new();
     for (unit, findings) in units {
         let mut before = None;
         let mut after = None;
         let (status, note) = if let Some(reason) = manual_restart_reason(&unit, manual) {
             (TaskReportStatus::Skipped, reason.to_owned())
-        } else if selected.contains(&unit) {
+        } else if let Some(reason) = deferred {
+            (TaskReportStatus::Deferred, reason.into())
+        } else if result.status == TaskStatus::Canceled && selected.is_empty() {
+            (
+                TaskReportStatus::Skipped,
+                "review canceled before submission".into(),
+            )
+        } else if !selected.contains(&unit) {
+            (TaskReportStatus::Skipped, "left pending".into())
+        } else if result.status == TaskStatus::Canceled || canceled(ctx, &spec.id) {
+            result.status = TaskStatus::Canceled;
+            (TaskReportStatus::Skipped, "canceled before restart".into())
+        } else {
+            let attempt = Instant::now();
             let mut restart = cmd.clone();
             restart.program = "systemctl".into();
             restart.args = vec!["try-restart".into(), "--".into(), unit.clone()];
-            check(ctx, &spec.id)?;
+            ctx.ensure_run_evidence_healthy()?;
             before = ActiveProcess::observe(&unit, policy);
-            match execute(&restart) {
+            let outcome = match execute(&restart) {
+                Ok(_) if canceled(ctx, &spec.id) => {
+                    result.status = TaskStatus::Canceled;
+                    (
+                        TaskReportStatus::Refreshed,
+                        "restart requested; verification canceled".into(),
+                    )
+                }
                 Ok(_) => {
-                    check(ctx, &spec.id)?;
+                    ctx.ensure_run_evidence_healthy()?;
                     after = ActiveProcess::observe(&unit, policy);
                     if matches!((&before, &after), (Some(a), Some(b)) if a.invocation != b.invocation && a.pid != b.pid)
                     {
@@ -330,14 +440,29 @@ pub(super) fn run(
                         )
                     }
                 }
-                Err(e) if e.is::<crate::Cancelled>() => return Err(e),
+                Err(e) if e.is::<crate::Cancelled>() => {
+                    result.status = TaskStatus::Canceled;
+                    (
+                        TaskReportStatus::Unconfirmed,
+                        "canceled during restart; outcome unknown".into(),
+                    )
+                }
                 Err(e) => {
                     result.status = TaskStatus::Failed;
-                    (TaskReportStatus::Failed, e.to_string())
+                    let canceled = format!("Job for {unit} canceled.");
+                    let note = if process_exit_output(&e)
+                        .is_some_and(|out| out.lines().any(|line| line.trim() == canceled))
+                    {
+                        result.details.push(canceled.clone());
+                        canceled
+                    } else {
+                        e.to_string()
+                    };
+                    (TaskReportStatus::Failed, note)
                 }
-            }
-        } else {
-            (TaskReportStatus::Skipped, "left pending".into())
+            };
+            execution += attempt.elapsed();
+            outcome
         };
         rows.push(TaskReportRow {
             name: unit,
@@ -346,6 +471,25 @@ pub(super) fn run(
             after: after.map(|process| process.label()),
             note: Some(format!("{}; {note}", findings.reason().description())),
         });
+    }
+    if result.status == TaskStatus::Canceled && result.details.is_empty() {
+        result
+            .details
+            .push("Service restarts canceled by user".into());
+    }
+    if let Some(log) = &ctx.run_log {
+        // A journal fault latches run failure. Keep any observed effects in the task result.
+        let _ = log.write_event(
+            "service_restart_timing",
+            Some(&spec.id),
+            serde_json::json!({
+                "inventory_ms": inventory_ms,
+                "selection_ms": selection_ms,
+                "execution_ms": execution.as_millis(),
+                "deferred_reason": deferred,
+                "canceled": result.status == TaskStatus::Canceled,
+            }),
+        );
     }
     result.report_sections.push(TaskReportSection {
         key: "arch_update_services".into(),

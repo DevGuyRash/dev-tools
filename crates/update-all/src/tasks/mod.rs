@@ -1484,7 +1484,11 @@ impl SyncContext {
         }
     }
 
-    fn terminal_lease(&self, task_id: &str) -> Result<std::sync::MutexGuard<'_, ()>> {
+    fn terminal_lease(
+        &self,
+        task_id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Option<std::sync::MutexGuard<'_, ()>>> {
         loop {
             if cancel::is_cancel_requested()
                 || self
@@ -1494,8 +1498,11 @@ impl SyncContext {
             {
                 return Err(anyhow::anyhow!(crate::Cancelled));
             }
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Ok(None);
+            }
             match self.privilege_session.terminal_gate.try_lock() {
-                Ok(lease) => return Ok(lease),
+                Ok(lease) => return Ok(Some(lease)),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     thread::sleep(Duration::from_millis(25))
                 }
@@ -1518,9 +1525,11 @@ impl SyncContext {
         replay_policy: CommandReplayPolicy,
     ) -> Result<String> {
         let native_terminal = matches!(io, CommandIo::Terminal | CommandIo::DirectTerminal);
-        let _terminal_lease = native_terminal
-            .then(|| self.terminal_lease(task_id))
-            .transpose()?;
+        let _terminal_lease = if native_terminal {
+            self.terminal_lease(task_id, None)?
+        } else {
+            None
+        };
         let foreground_tty = io != CommandIo::Captured;
         let capture_foreground_output = matches!(io, CommandIo::Dashboard | CommandIo::Terminal);
         let mut attempt = 0u32;
@@ -4060,9 +4069,7 @@ fn run_command_task_inner(
         policy.retries = 0;
         policy.retry_backoff = Duration::ZERO;
     }
-    if cmd.report_parser == Some(BuiltinReportParser::ArchUpdateServices)
-        && cmd.program == "checkservices"
-    {
+    if services::is_review(&cmd) {
         return services::run(ctx, spec, &cmd, &policy);
     }
     let execution_path = interactive_execution_path(ctx.host_os, &cmd);
@@ -10506,6 +10513,7 @@ fn next_ready_task(
     done: &BTreeMap<String, TaskResult>,
     busy_resources: &BTreeSet<String>,
 ) -> Option<(String, TaskSpec)> {
+    let mut review = None;
     for (id, spec) in pending {
         if !spec.resource_locks.is_disjoint(busy_resources) {
             continue;
@@ -10525,10 +10533,16 @@ fn next_ready_task(
             }
         }
         if deps_ready {
-            return Some((id.clone(), spec.clone()));
+            // Use a free worker for other ready work before admitting a task
+            // that can wait for consent. Keep the same lock and dependency gates.
+            if matches!(&spec.kind, TaskKind::Command(cmd) if services::is_review(cmd)) {
+                review.get_or_insert((id, spec));
+            } else {
+                return Some((id.clone(), spec.clone()));
+            }
         }
     }
-    None
+    review.map(|(id, spec)| (id.clone(), spec.clone()))
 }
 
 fn dependency_ready(task_id: &str, dep_id: &str, dep_result: &TaskResult) -> bool {
