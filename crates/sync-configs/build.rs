@@ -5,7 +5,7 @@ mod build_info {
     include!("../build_info_build.rs");
 }
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     build_info::main();
-    windows_resources::embed();
+    windows_resources::embed()
 }
