@@ -965,8 +965,9 @@ pub fn run_dashboard(
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        // Never leave the backend waiting on a panel that is no longer shown.
-        model.dismiss_service_review();
+        // Closing is not an answer: dropping the model disconnects any pending
+        // review reply, so the backend defers those units instead of reading a
+        // skip.
         Ok(())
     })();
 
@@ -1324,7 +1325,8 @@ fn handle_key_event(
                 model.park_service_review();
                 return request_cancel_and_quit(model, control_tx);
             }
-            model.dismiss_service_review();
+            // Detaching is a disconnect, not a skip: drop the reply unsent.
+            model.service_review = None;
             return true;
         }
         KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
@@ -1493,7 +1495,7 @@ fn request_cancel_and_quit(model: &mut Model, control_tx: &Sender<UiControlEvent
 
 /// Returns whether the panel consumed the key. q/Q/K continue to their global
 /// meaning, which hides the review unanswered when it cancels the run and
-/// declines it otherwise; `?` and `m` stay usable so help and full logs can
+/// disconnects it when it detaches; `?` and `m` stay usable so help and full logs can
 /// inform the decision.
 fn handle_service_review_input(model: &mut Model, code: KeyCode, root: Rect) -> bool {
     let list_rows = service_review_geometry(root).list.height as usize;

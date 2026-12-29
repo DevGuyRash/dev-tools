@@ -63,6 +63,17 @@ fn main() {
             );
             eprintln!("warning: private-log-canary");
         }
+        "independent" => {
+            let start = std::time::Instant::now();
+            while !root.join("review-open").exists() {
+                assert!(
+                    start.elapsed().as_secs() < 10,
+                    "no pending restart decision"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            fs::write(root.join("independent-done"), "").unwrap();
+        }
         "yay" => {
             fs::write(root.join("yay-ran"), "").unwrap();
             if mode == "yay-resume-holds" {
@@ -173,6 +184,11 @@ fn main() {
                 .open(restarted)
                 .unwrap();
             writeln!(effects, "{}", args.join("\n")).unwrap();
+            if mode == "service-canceled-job" {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                eprintln!("Job for second.service canceled.");
+                process::exit(1);
+            }
             if mode == "service-failed" {
                 process::exit(1);
             }

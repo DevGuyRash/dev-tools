@@ -1484,7 +1484,11 @@ impl SyncContext {
         }
     }
 
-    fn terminal_lease(&self, task_id: &str) -> Result<std::sync::MutexGuard<'_, ()>> {
+    fn terminal_lease(
+        &self,
+        task_id: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Option<std::sync::MutexGuard<'_, ()>>> {
         loop {
             if cancel::is_cancel_requested()
                 || self
@@ -1494,8 +1498,11 @@ impl SyncContext {
             {
                 return Err(anyhow::anyhow!(crate::Cancelled));
             }
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                return Ok(None);
+            }
             match self.privilege_session.terminal_gate.try_lock() {
-                Ok(lease) => return Ok(lease),
+                Ok(lease) => return Ok(Some(lease)),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     thread::sleep(Duration::from_millis(25))
                 }
@@ -1518,9 +1525,11 @@ impl SyncContext {
         replay_policy: CommandReplayPolicy,
     ) -> Result<String> {
         let native_terminal = matches!(io, CommandIo::Terminal | CommandIo::DirectTerminal);
-        let _terminal_lease = native_terminal
-            .then(|| self.terminal_lease(task_id))
-            .transpose()?;
+        let _terminal_lease = if native_terminal {
+            self.terminal_lease(task_id, None)?
+        } else {
+            None
+        };
         let foreground_tty = io != CommandIo::Captured;
         let capture_foreground_output = matches!(io, CommandIo::Dashboard | CommandIo::Terminal);
         let mut attempt = 0u32;

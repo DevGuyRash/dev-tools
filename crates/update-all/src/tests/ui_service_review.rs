@@ -374,18 +374,21 @@ fn control_c_hides_review_unanswered_and_closes_after_completion() {
 }
 
 #[test]
-fn detach_quit_declines_review_and_leaves_immediately() {
+fn detach_quit_disconnects_review_and_leaves_immediately() {
     let mut model = running_model();
     let answer = open(&mut model, units(2));
     let (tx, rx) = mpsc::channel();
+    // Checked but unconfirmed rows must not count as an answer either.
+    press_code(&mut model, KeyCode::Char('a'), &tx);
     assert!(press(
         &mut model,
         KeyEvent::from(KeyCode::Char('q')),
         &tx,
         DashboardQuitBehavior::Detach
     ));
-    assert!(answer.try_recv().unwrap().is_empty());
-    assert!(rx.try_recv().is_err());
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
+    assert!(model.service_review.is_none());
+    assert!(rx.try_recv().is_err(), "detaching must not cancel the run");
 }
 
 #[test]
@@ -523,15 +526,17 @@ fn external_completion_cancellation_and_task_end_dismiss_stale_panels() {
     apply_dashboard_event(&mut model, run_complete(true), None);
     assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
 
-    // UiDone closes the dashboard; the loop's exit path declines anything left.
+    // UiDone closes the dashboard without answering; the loop then drops the
+    // model, which disconnects the reply.
     let mut model = running_model();
     let answer = open(&mut model, units(2));
     assert!(matches!(
         apply_dashboard_event(&mut model, DashboardEvent::UiDone, None),
         EventDisposition::Exit
     ));
-    model.dismiss_service_review();
-    assert!(answer.try_recv().unwrap().is_empty());
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Empty));
+    drop(model);
+    assert_eq!(answer.try_recv(), Err(TryRecvError::Disconnected));
 }
 
 #[test]

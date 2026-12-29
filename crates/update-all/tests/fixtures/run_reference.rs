@@ -240,7 +240,7 @@ result_protocol=1
         "--only",
         "local/versions,local/operations",
     ]);
-    let (mut master, mut child) = spawn_terminal(cmd, 160, COLS, false);
+    let (mut master, mut child) = spawn_terminal(cmd, 160, COLS, false, false);
     let mut term = Parser::new_with_callbacks(160, COLS, 0, Receiver::default());
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut check_screen = Some(check_screen);
@@ -375,7 +375,7 @@ report_parser="yay"
             "--only",
             "local/versions",
         ]);
-        let (mut master, mut child) = spawn_terminal(cmd, ROWS, COLS, false);
+        let (mut master, mut child) = spawn_terminal(cmd, ROWS, COLS, false, false);
         let mut term = Parser::new_with_callbacks(ROWS, COLS, 0, Receiver::default());
         let mut step = Await::Dashboard;
         let deadline = Instant::now() + Duration::from_secs(20);
