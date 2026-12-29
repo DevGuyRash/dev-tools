@@ -8,6 +8,8 @@ owner: dev-cache
 status: proposed
 verification: Linux source and native CLI checks passed; installed release pending
 
+Global options can occur between or after the command words. Managed queries for cache paths and sizes, installed tools, Python versions and pip inventories keep their routing without triggering automatic maintenance. See the [command list](../dev-cache.md).
+
 ## Context
 
 Even after [ADR 0143](0143-uv-completion-global-options.md), startup commands such as `uvx --offline --generate-shell-completion zsh` and `uv tool dir --bin` could consult Dev Cache configuration, wait for a lease, or trigger maintenance. Neither the generated script nor the installation path depends on the managed caches.

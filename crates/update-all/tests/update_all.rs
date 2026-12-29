@@ -123,6 +123,10 @@ fn config_init_and_strict_validate_are_idempotent_read_surfaces() {
         generated["tasks"]["pipx_upgrade"]["timeout_secs"].as_integer(),
         Some(600)
     );
+    assert_eq!(
+        generated["tasks"]["service_review"]["timeout_secs"].as_integer(),
+        Some(120)
+    );
     command(&home)
         .args(["config", "validate", "--strict", "--path"])
         .arg(&config)

@@ -42,6 +42,9 @@ use std::time::Duration;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(125);
 #[cfg(target_os = "linux")]
 const MAX_PRODUCTS: usize = 16;
+#[cfg(target_os = "linux")]
+pub(crate) mod recipe;
+
 const REPOSITORY: &str = "FutureDevGuys/dev-tools";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -93,6 +96,8 @@ struct ProductRelease {
     tag: String,
     title: String,
     assets: Vec<Asset>,
+    generation: u64,
+    targets: BTreeSet<String>,
 }
 
 #[cfg(target_os = "linux")]
@@ -160,12 +165,7 @@ pub(crate) fn publish_release_set(arguments: SetPublishArgs) -> Result<()> {
         let trusted_root = super::read_public_key_text(&arguments.trusted_root_public_key)
             .context("read trusted root public key")?;
         let releases = load_release_set(&release_root, &trusted_root, &arguments.source_commit)?;
-        let mut commands = ExactPublicationCommands {
-            source_root: source_root.clone(),
-            admission: ExactCommand::open(&arguments.dev_auth_command, "dev-auth")?,
-            git: ExactCommand::open(&arguments.git_command, "git")?,
-            gh: ExactCommand::open(&arguments.gh_command, "gh")?,
-        };
+        let mut commands = open_commands(&arguments, source_root)?;
         ensure_admitted(&mut commands)?;
         ensure_source(
             &mut commands,
@@ -173,32 +173,55 @@ pub(crate) fn publish_release_set(arguments: SetPublishArgs) -> Result<()> {
             &arguments.remote,
             &arguments.repository,
         )?;
-        let mut changed = false;
-        let mut reports = Vec::with_capacity(releases.len());
-        for release in &releases {
-            changed |= publish_one(
-                &mut commands,
-                &arguments.remote,
-                &arguments.repository,
-                release,
-                &arguments.source_commit,
-                &signing_key,
-            )?;
-            reports.push(json!({
-                "product": release.product,
-                "version": release.version,
-                "tag": release.tag,
-                "source_bound": true,
-            }));
-        }
-        write_result(
-            arguments.format,
-            &arguments.source_commit,
-            &arguments.repository,
-            changed,
-            &reports,
-        )
+        publish_verified(&arguments, &mut commands, &signing_key, &releases)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn open_commands(
+    arguments: &SetPublishArgs,
+    source_root: PathBuf,
+) -> Result<ExactPublicationCommands> {
+    Ok(ExactPublicationCommands {
+        source_root,
+        admission: ExactCommand::open(&arguments.dev_auth_command, "dev-auth")?,
+        git: ExactCommand::open(&arguments.git_command, "git")?,
+        gh: ExactCommand::open(&arguments.gh_command, "gh")?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn publish_verified(
+    arguments: &SetPublishArgs,
+    commands: &mut impl PublicationCommands,
+    signing_key: &(String, String),
+    releases: &[ProductRelease],
+) -> Result<()> {
+    let mut changed = false;
+    let mut reports = Vec::with_capacity(releases.len());
+    for release in releases {
+        changed |= publish_one(
+            commands,
+            &arguments.remote,
+            &arguments.repository,
+            release,
+            &arguments.source_commit,
+            signing_key,
+        )?;
+        reports.push(json!({
+            "product": release.product,
+            "version": release.version,
+            "tag": release.tag,
+            "source_bound": true,
+        }));
+    }
+    write_result(
+        arguments.format,
+        &arguments.source_commit,
+        &arguments.repository,
+        changed,
+        &reports,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -472,6 +495,8 @@ fn load_product_release(
         bail!("release product directory contains unexpected files");
     }
     Ok(ProductRelease {
+        generation: first.manifest_generation,
+        targets: verified.iter().map(|r| r.target.clone()).collect(),
         product: product.to_owned(),
         tag: format!("{product}/v{version}"),
         title: format!("{product} v{version}"),
@@ -506,7 +531,7 @@ fn ensure_source(
     source_commit: &str,
     remote: &str,
     repository: &str,
-) -> Result<()> {
+) -> Result<bool> {
     require_success(
         commands.git(&os_args([
             "status",
@@ -530,17 +555,19 @@ fn ensure_source(
         ]))?,
         "verify publication source commit",
     )?;
+    let mut https = true;
     for arguments in [
         os_args(["remote", "get-url", remote]),
         os_args(["remote", "get-url", "--push", remote]),
     ] {
         let output = require_success(commands.git(&arguments)?, "verify publication Git remote")?;
         let url = one_line(&output.stdout, "publication Git remote")?;
+        https &= url.starts_with("https://");
         if !valid_repository_url(url, repository) {
             bail!("publication Git remote does not match the GitHub repository");
         }
     }
-    Ok(())
+    Ok(https)
 }
 
 #[cfg(target_os = "linux")]
@@ -1035,6 +1062,7 @@ mod tests {
         corrupt_anonymous_download: bool,
         admitted: bool,
         remote_url: String,
+        merged: bool,
     }
 
     impl Default for FakeCommands {
@@ -1049,6 +1077,7 @@ mod tests {
                 corrupt_anonymous_download: false,
                 admitted: true,
                 remote_url: "git@github.com:FutureDevGuys/dev-tools.git".into(),
+                merged: true,
             }
         }
     }
@@ -1093,6 +1122,26 @@ mod tests {
                         && name == "origin" =>
                 {
                     success(format!("{}\n", self.remote_url).into_bytes())
+                }
+                [ls, refs, origin, branch]
+                    if ls == "ls-remote"
+                        && refs == "--refs"
+                        && origin == "origin"
+                        && branch == "refs/heads/main" =>
+                {
+                    success(format!("{}\trefs/heads/main\n", "b".repeat(40)).into_bytes())
+                }
+                [merge, flag, source, head]
+                    if merge == "merge-base"
+                        && flag == "--is-ancestor"
+                        && source == SOURCE
+                        && head == &"b".repeat(40) =>
+                {
+                    if self.merged {
+                        success(Vec::new())
+                    } else {
+                        failure(1, b"")
+                    }
                 }
                 [tag, list, name] if tag == "tag" && list == "--list" => {
                     if self.local_tags.contains(name) {
@@ -1266,6 +1315,60 @@ mod tests {
                 .to_string()
                 .contains("lacks reviewed reproduction and native acceptance"));
         }
+    }
+
+    #[test]
+    fn retry_only_accepts_the_identical_visible_manifest() {
+        let fixture = fixture("update-all", "linux-x86_64", "dev-tools-product-v2");
+        let directory = fixture.release_root.join("update-all");
+        let root = fs::read(directory.join("dev-tools-root.json")).unwrap();
+        let prior = || {
+            recipe::predecessor(
+                "update-all",
+                &fixture.trusted_root,
+                &root,
+                Some(&directory.join("update-all-stable.json")),
+            )
+            .unwrap()
+        };
+        let mut releases =
+            load_release_set(&fixture.release_root, &fixture.trusted_root, SOURCE).unwrap();
+        let selected = &mut releases[0];
+        assert!(recipe::validate_candidate(prior(), selected, false).is_err());
+        recipe::validate_candidate(prior(), selected, true).unwrap();
+        selected
+            .assets
+            .iter_mut()
+            .find(|a| a.path.ends_with("update-all-stable.json"))
+            .unwrap()
+            .sha256 = "0".repeat(64);
+        assert!(recipe::validate_candidate(prior(), selected, true)
+            .unwrap_err()
+            .to_string()
+            .contains("conflicts"));
+    }
+
+    #[test]
+    fn recipe_checks_live_main_and_rechecks_remote_before_handoff() {
+        let mut commands = FakeCommands::default();
+        assert!(recipe::check_remote(&mut commands, SOURCE)
+            .unwrap_err()
+            .to_string()
+            .contains("HTTPS"));
+        commands.remote_url = format!("https://github.com/{REPOSITORY}.git");
+        recipe::check_remote(&mut commands, SOURCE).unwrap();
+        commands.merged = false;
+        assert!(recipe::check_remote(&mut commands, SOURCE)
+            .unwrap_err()
+            .to_string()
+            .contains("merged"));
+        commands.merged = true;
+        commands.remote_url = "https://github.com/other/dev-tools.git".into();
+        assert!(recipe::check_remote(&mut commands, SOURCE).is_err());
+        assert!(!commands
+            .calls
+            .iter()
+            .any(|(tool, args)| tool == "gh" || args[0] == "push"));
     }
 
     #[test]

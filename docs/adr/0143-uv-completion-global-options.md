@@ -8,6 +8,8 @@ owner: dev-cache
 status: proposed
 verification: Linux completion acceptance passed; three unrelated environment-dependent tests blocked
 
+UV 0.14 adds `--tls-ca-store` to the single-value option inventory. [ADR 0149](0149-dev-cache-shell-discovery.md) covers installation paths and cache metadata queries.
+
 ## Context
 
 UV accepts global options before its root command, including `uv --quiet generate-shell-completion zsh` and `uv --offline generate-shell-completion zsh`. ADR 0123 deliberately recognized only a leading completion command. Prefixed forms therefore still load Dev Cache configuration, prepare cache state and enter ordinary automatic maintenance. This decision extends that contract; it is not a regression in the first-argument-only contract.

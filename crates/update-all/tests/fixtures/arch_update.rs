@@ -63,6 +63,17 @@ fn main() {
             );
             eprintln!("warning: private-log-canary");
         }
+        "independent" => {
+            let start = std::time::Instant::now();
+            while mode == "service-unanswered" && !root.join("review-open").exists() {
+                assert!(
+                    start.elapsed().as_secs() < 10,
+                    "no pending restart decision"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            fs::write(root.join("independent-done"), "").unwrap();
+        }
         "yay" => {
             fs::write(root.join("yay-ran"), "").unwrap();
             if mode == "yay-resume-holds" {
@@ -141,13 +152,18 @@ fn main() {
                 .open(root.join("inspected"))
                 .unwrap();
             writeln!(reads, "{}", args.last().unwrap()).unwrap();
+            let unit = if mode == "service-mid-cancel" && args.last().unwrap() == "first.service" {
+                "first.service"
+            } else {
+                "second.service"
+            };
             assert_eq!(
                 args,
                 [
                     "show",
                     "--property=ActiveState,InvocationID,MainPID",
                     "--",
-                    "second.service"
+                    unit
                 ]
             );
             if mode == "service-plain" {
@@ -157,7 +173,7 @@ fn main() {
             if next && mode == "service-before-only" || !next && mode == "service-after-only" {
                 process::exit(1);
             }
-            let id = if next && mode == "service-confirmed" {
+            let id = if next && matches!(mode.as_str(), "service-confirmed" | "service-mid-cancel") {
                 'b'
             } else {
                 'a'
@@ -173,6 +189,15 @@ fn main() {
                 .open(restarted)
                 .unwrap();
             writeln!(effects, "{}", args.join("\n")).unwrap();
+            if mode == "service-mid-cancel" && args.last().unwrap() == "second.service" {
+                fs::write(root.join("second-running"), "").unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+            if mode == "service-canceled-job" {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                eprintln!("Job for second.service canceled.");
+                process::exit(1);
+            }
             if mode == "service-failed" {
                 process::exit(1);
             }

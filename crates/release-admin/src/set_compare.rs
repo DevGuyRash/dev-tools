@@ -70,34 +70,7 @@ pub(crate) fn compare_release_sets(arguments: SetCompareArgs) -> Result<()> {
     }
     #[cfg(unix)]
     {
-        let first = require_canonical_directory(&arguments.first, true)
-            .context("validate first release-set directory")?;
-        let second = require_canonical_directory(&arguments.second, true)
-            .context("validate second release-set directory")?;
-        if first == second {
-            bail!("release-set comparison requires two distinct directories");
-        }
-
-        let first_tree = fingerprint_tree(&first).context("inspect first release set")?;
-        let second_tree = fingerprint_tree(&second).context("inspect second release set")?;
-        if first_tree != second_tree {
-            bail!("release-set candidates are not byte-identical");
-        }
-        let total_bytes =
-            first_tree
-                .entries
-                .values()
-                .try_fold(0_u64, |total, entry| match entry {
-                    EntryFingerprint::Directory { .. } => Ok(total),
-                    EntryFingerprint::File { length, .. } => total
-                        .checked_add(*length)
-                        .context("release-set byte count overflow"),
-                })?;
-        let file_count = first_tree
-            .entries
-            .values()
-            .filter(|entry| matches!(entry, EntryFingerprint::File { .. }))
-            .count();
+        let (file_count, total_bytes) = compare(&arguments.first, &arguments.second)?;
         match arguments.format {
             CompareFormat::Human => println!(
                 "release sets are byte-identical ({} files, {} bytes)",
@@ -119,6 +92,38 @@ pub(crate) fn compare_release_sets(arguments: SetCompareArgs) -> Result<()> {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+pub(super) fn compare(first: &Path, second: &Path) -> Result<(usize, u64)> {
+    let first =
+        require_canonical_directory(first, true).context("validate first release-set directory")?;
+    let second = require_canonical_directory(second, true)
+        .context("validate second release-set directory")?;
+    if first == second {
+        bail!("release-set comparison requires two distinct directories");
+    }
+
+    let first_tree = fingerprint_tree(&first).context("inspect first release set")?;
+    let second_tree = fingerprint_tree(&second).context("inspect second release set")?;
+    if first_tree != second_tree {
+        bail!("release-set candidates are not byte-identical");
+    }
+    let total_bytes = first_tree
+        .entries
+        .values()
+        .try_fold(0_u64, |total, entry| match entry {
+            EntryFingerprint::Directory { .. } => Ok(total),
+            EntryFingerprint::File { length, .. } => total
+                .checked_add(*length)
+                .context("release-set byte count overflow"),
+        })?;
+    let file_count = first_tree
+        .entries
+        .values()
+        .filter(|entry| matches!(entry, EntryFingerprint::File { .. }))
+        .count();
+    Ok((file_count, total_bytes))
 }
 
 #[cfg(unix)]

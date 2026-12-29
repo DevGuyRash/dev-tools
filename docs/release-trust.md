@@ -33,47 +33,15 @@ release_signing_products = ["dev-auth", "update-all", "sync-configs", "dev-tools
 release_signing_key = { private_key_ref = "op://Automation/dev-tools release signing key/private key", public_key = "11686a3552e97ca8d717b24007da01716c308dd526340e50a15461f400850072" }
 ```
 
-```sh
-release_signer_profile=source-maintenance # exact name from the installed config-v2.toml
-release_signer_executable=$(/usr/bin/readlink -e /usr/local/bin/dev-auth)
-next_dev_auth_generation=NEXT_UNUSED_GENERATION
-source_commit=$(/usr/bin/git rev-parse HEAD)
-"$HOME/.local/bin/release-admin" set build \
-  --source-root "$PWD" \
-  --source-commit "$source_commit" \
-  --git /usr/bin/git \
-  --cargo "$EXACT_CARGO" \
-  --cargo-home "$PRIVATE_OFFLINE_CARGO_HOME" \
-  --target linux-x86_64 \
-  --product dev-auth \
-  --root-document "$PWD/release-trust/dev-tools-root.json" \
-  --trusted-root-public-key "$PWD/crates/update-all/trust/root-public-key.txt" \
-  --signer "$release_signer_executable" \
-  --signer-profile "$release_signer_profile" \
-  --release-key-id release-ca568413f0f27130 \
-  --manifest-generation "$next_dev_auth_generation" \
-  --output "${XDG_CACHE_HOME:-$HOME/.cache}/dev-tools-release/dev-auth-release-set"
-```
-
-`EXACT_CARGO` names the reviewed native Cargo executable and `PRIVATE_OFFLINE_CARGO_HOME` is an existing canonical owner-only Cargo home containing the locked dependency cache but no release credential. The signer input is the resolved root-owned regular executable behind the installed Dev Auth launcher; the retained-executable boundary rejects symlink inputs. The output parent is also an existing canonical owner-only directory. The native builder clears its environment, forces Cargo offline, retains the exact Git, Cargo, and signer identities, clones the exact clean commit into a private non-local checkout, remaps host paths, and publishes the release directory atomically only after the source-bound v2 manifest and built artifact verify. Cargo identity alone does not authenticate the compiler/linker toolchain, so two independent invocations under the accepted pinned build environment must still produce byte-identical release directories before publication.
-
-With Dev Auth v3 authority, the signer profile is the admitted workload name, not the user-profile name used to compose its configuration. Each workload has a separately narrowed broker identity. Retained v2 installations use their existing admitted profile name.
-
-Release publication is a separate operation from construction and signing. Run the standalone native publisher from a clean canonical checkout inside an admitted workload whose profile grants the required source-maintenance Git, GitHub, and SSH-signing operations. Its exact same-name `git` and `gh` children receive only that workload authority. `EXPECTED_GIT_SIGNING_PUBLIC_KEY` is the public OpenSSH key from the approved workload profile; it is reviewed input rather than a value discovered from repository Git configuration. Outside an admitted workload, `git` and `gh` intentionally remain native human passthrough and SHALL NOT be used for unattended publication.
+Use [the release command and reviewed host settings](release-admin.md#release-one-product) inside the admitted workload. Run it from the clean merged source checkout.
 
 ```sh
-"$HOME/.local/bin/release-admin" set publish \
-  --source-root "$PWD" \
-  --release-root "$HOME/.cache/dev-tools-release/dev-auth-release-set/releases" \
-  --trusted-root-public-key "$PWD/crates/update-all/trust/root-public-key.txt" \
-  --source-commit "$(/usr/bin/git rev-parse HEAD)" \
-  --repository FutureDevGuys/dev-tools \
-  --dev-auth-command /usr/local/bin/dev-auth \
-  --git-signing-public-key "$EXPECTED_GIT_SIGNING_PUBLIC_KEY" \
-  --git-command /usr/local/bin/git \
-  --gh-command /usr/local/bin/gh \
-  --format json
+release-admin set release dev-auth "$(git rev-parse HEAD)" --settings "$HOME/.config/release-admin/host.toml" --publish
 ```
+
+Outside an admitted workload, `git` and `gh` are native human passthrough commands and SHALL NOT be used for unattended publication. The release recipe requires the canonical HTTPS origin for fetch and push. Incomplete drafts require operator reconciliation before resuming.
+
+The command authenticates the latest stable generation, produces two independent candidates and compares and verifies them before calling the existing publisher. After a publication interruption, repeat with `--resume` to authenticate both retained candidates again without rebuilding. Offline rehearsal metadata cannot authorize publication. Use the individual commands for root rotation or initial publication without a predecessor.
 
 The publisher accepts only source-bound shared product-v2 manifests and independently proves a verified strong workload admission before any provider action. It authenticates every signed manifest and artifact before provider mutation, clears ambient Git/GitHub authority from each child, requires the Git fetch and push URLs to name the exact publication repository, creates and verifies the exact signed source-tag object, creates only matching non-draft stable GitHub releases, anonymously re-downloads every published asset without the admitted `gh` identity, and verifies exact length and SHA-256. Its admitted `dev-auth`, `git`, and `gh` launchers and resolved executables must be root-owned and reachable only through root-owned non-writable path components; execution pins the validated executable while preserving each same-name launcher as `argv[0]`. A second invocation is an idempotent verification pass. It refuses dirty source, conflicting tags or releases, unexpected files, provider errors disguised as absence, and artifacts that change before upload. An ambiguous tag or release write succeeds only when the independently read final state exactly matches the signed set.
 
