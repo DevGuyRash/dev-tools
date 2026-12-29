@@ -5,10 +5,7 @@ const CASE: &str = "ssh_isolation::workload_git_ignores_personal_ssh_identities"
 
 #[test]
 fn workload_git_ignores_personal_ssh_identities() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_installed_user_only_validation_child(Some(exercise));
         return;
     }

@@ -1558,6 +1558,26 @@ struct NativeUserSandbox {
 
 #[cfg(target_os = "linux")]
 impl NativeUserSandbox {
+    const BIN: &'static str = "/test-bin";
+
+    fn child_user() -> Option<nix::unistd::User> {
+        // Only bwrap runs the test executable from this mount. Before touching
+        // the account home, confirm /etc/passwd is the fixture beside it.
+        if std::env::current_exe().unwrap().parent() != Some(Path::new(Self::BIN)) {
+            return None;
+        }
+        let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
+            .unwrap()
+            .unwrap();
+        let fixture = fs::metadata(user.dir.parent().unwrap().join("passwd")).unwrap();
+        let mounted = fs::metadata("/etc/passwd").unwrap();
+        assert_eq!(
+            (fixture.dev(), fixture.ino()),
+            (mounted.dev(), mounted.ino())
+        );
+        Some(user)
+    }
+
     fn new() -> Self {
         assert!(Path::new("/usr/bin/bwrap").is_file());
         let root = private_program_root();
@@ -1593,7 +1613,7 @@ impl NativeUserSandbox {
     fn command(&self, program: &Path, cwd: &Path) -> Command {
         let uid = fs::metadata(&self.root).unwrap().uid();
         let program_name = program.file_name().unwrap();
-        let sandbox_program = Path::new("/test-bin").join(program_name);
+        let sandbox_program = Path::new(Self::BIN).join(program_name);
         let attacker_home = self.root.join("attacker-home");
         let attacker_config = self.root.join("attacker-config");
         fs::create_dir_all(&attacker_home).unwrap();
@@ -1621,7 +1641,7 @@ impl NativeUserSandbox {
             .args(["--dir", "/run"])
             .args(["--dir", "/run/user"])
             .args(["--dir", "/tmp"])
-            .args(["--dir", "/test-bin"])
+            .args(["--dir", Self::BIN])
             .arg("--ro-bind")
             .arg(program)
             .arg(&sandbox_program);
@@ -2323,10 +2343,7 @@ config = "{}"
 #[cfg(target_os = "linux")]
 #[test]
 fn installed_user_reconcile_preserves_versioned_authority_and_config_only_scope() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_installed_user_reconcile_child();
         return;
     }
@@ -3660,10 +3677,7 @@ intent = "enroll-if-absent"
 #[cfg(target_os = "linux")]
 #[test]
 fn standalone_legacy_setup_keeps_native_repair_rollback_and_uninstall() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if let Some(user) = NativeUserSandbox::child_user() {
         use dev_auth::setup::{install_at, InstallMode, InstallRequest, SetupPaths};
         let paths = SetupPaths::user_only(&user.dir);
         let native_git = user.dir.join("native-git");
@@ -3774,10 +3788,7 @@ fn standalone_legacy_setup_keeps_native_repair_rollback_and_uninstall() {
 #[cfg(target_os = "linux")]
 #[test]
 fn standalone_user_only_setup_is_idempotent_transparent_and_deactivatable() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_standalone_user_only_setup_child(false);
         return;
     }
@@ -3815,10 +3826,7 @@ fn standalone_user_only_setup_is_idempotent_transparent_and_deactivatable() {
 #[test]
 #[ignore = "requires native Bubblewrap and strace; exercises a disposable installed public binary"]
 fn standalone_doctor_has_no_network_helpers_or_mutation() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_standalone_user_only_setup_child(true);
         return;
     }
@@ -3856,10 +3864,7 @@ fn standalone_doctor_has_no_network_helpers_or_mutation() {
 #[cfg(target_os = "linux")]
 #[test]
 fn missing_credential_stages_no_workload_launchers() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_missing_credential_stages_no_workload_launchers_child(false, None);
         return;
     }
@@ -3888,10 +3893,7 @@ fn missing_credential_stages_no_workload_launchers() {
 #[cfg(target_os = "linux")]
 #[test]
 fn installed_user_only_workload_validates_selected_slots_without_key_export() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_installed_user_only_validation_child(None);
         return;
     }
@@ -4295,10 +4297,7 @@ products = ["fixture"]
 #[cfg(target_os = "linux")]
 #[test]
 fn logical_setup_stages_versioned_authority_and_resumes_without_activation() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_missing_credential_stages_no_workload_launchers_child(true, None);
         return;
     }
@@ -4386,10 +4385,7 @@ fn logical_setup_recovers_an_unstaged_initial_binary_without_installation_layout
 
 #[cfg(target_os = "linux")]
 fn run_binary_receipt_recovery_test(recovery: SetupRecoveryFixture, test_name: &'static str) {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_missing_credential_stages_no_workload_launchers_child(true, Some(recovery));
         return;
     }
@@ -4431,10 +4427,7 @@ fn run_binary_receipt_recovery_test(recovery: SetupRecoveryFixture, test_name: &
 #[cfg(target_os = "linux")]
 #[test]
 fn native_user_setup_restores_retained_generation_inactive() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_missing_credential_stages_no_workload_launchers_child(
             true,
             Some(SetupRecoveryFixture::PriorInstallation),
@@ -4474,12 +4467,10 @@ fn native_user_setup_restores_retained_generation_inactive() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn native_user_setup_restores_initial_installation_absence() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_missing_credential_stages_no_workload_launchers_child(
             true,
             Some(SetupRecoveryFixture::InitialAbsence),
@@ -4516,13 +4507,11 @@ fn native_user_setup_restores_initial_installation_absence() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires native Linux strace process-death acceptance"]
 fn native_user_setup_restoration_resumes_after_process_death() {
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name == "dev-auth-test" {
+    if NativeUserSandbox::child_user().is_some() {
         run_missing_credential_stages_no_workload_launchers_child(
             true,
             Some(SetupRecoveryFixture::InitialProcessDeath),
@@ -5988,10 +5977,7 @@ fn installed_transparent_launchers_preserve_identity_with_argv0() {
         install_at, reconcile_workload_launchers_at, InstallMode, InstallRequest, SetupPaths,
     };
 
-    let user = nix::unistd::User::from_uid(nix::unistd::Uid::effective())
-        .unwrap()
-        .unwrap();
-    if user.name != "dev-auth-test" {
+    let Some(user) = NativeUserSandbox::child_user() else {
         let sandbox = NativeUserSandbox::new();
         sandbox.install_binary(&sandbox.root.join("product"));
         let output = bounded_output(
@@ -6006,7 +5992,7 @@ fn installed_transparent_launchers_preserve_identity_with_argv0() {
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
         return;
-    }
+    };
 
     let paths = SetupPaths::user_only(&user.dir);
     let native_git = user.dir.join("native-git");
