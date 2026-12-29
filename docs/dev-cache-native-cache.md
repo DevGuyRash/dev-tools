@@ -1,6 +1,6 @@
 # Explicit native container build cache
 
-**Availability: disabled in default/stable builds; experimental source builds only. Qualification status: native Docker acceptance and installed-release qualification are NOT RUN.** The command has a deliberately narrow source contract; source tests and fake socket responses do not establish supported native operation. Rootful and rootless qualification are separate gates.
+**Availability: disabled in default/stable builds; experimental source builds only. Qualification status: native Docker acceptance is partial and installed-release qualification is NOT RUN.** The command has a deliberately narrow source contract; source tests and fake socket responses do not establish supported native operation. Rootful and rootless qualification are separate gates.
 
 `dev-cache container-cache` inspects a selected engine's native build cache and can request removal of explicitly selected eligible records. The engine owns the storage throughout. This command does not use the Dev Cache root, filesystem GC, automatic maintenance, intercepts, Docker CLI, Buildx, Docker contexts or Docker configuration. It creates no temporary directories. [ADR 0099](adr/0099-explicit-native-container-build-cache.md) owns the protocol and authority boundary.
 
@@ -87,7 +87,7 @@ Ambient `DOCKER_HOST`, `DOCKER_CONTEXT`, Docker/Buildx configuration, proxy vari
 
 ## Disposable native acceptance
 
-This is a proposed qualification procedure, not a record of a completed run or permission to touch a workstation's engine. Use an explicitly disposable Linux VM with no host engine socket, host data-directory mounts, credentials, unrelated workloads or external network access. Pre-provision trusted runtime prerequisites separately. Do not install software, change services, grant permissions or change host security settings as an implicit part of testing.
+The [Docker 29.10.2 fixture](#docker-29102-fixture) covers part of this procedure. Never run it against a workstation engine. Use an explicitly disposable Linux VM with no host engine socket, host data-directory mounts, credentials, unrelated workloads or external network access. Pre-provision trusted runtime prerequisites separately. Do not install software, change services, grant permissions or change host security settings as an implicit part of testing.
 
 Record the candidate source commit, binary digest and build information (including `native_container_cache: "experimental-unqualified"`), explicit feature selection, OS/kernel/architecture, Docker Engine version/build, BuildKit dependency, storage driver, rootful/rootless mode, peer executable identity and locality result. The source-reviewed reference is Docker Engine 28.3.3, API 1.51, with BuildKit 0.23.2. Other engine versions and storage backends need their own recorded qualification; a successful HTTP response alone does not establish compatible filter semantics or local-daemon admission.
 
@@ -130,10 +130,22 @@ Require `name=rootless` in the decoded native security options and the expected 
 
 Prepare fixture data through a separate test-only direct Engine API client. This setup client may use fixture-creation endpoints; those endpoints must never enter the product adapter's allowlist. The product itself requires neither that client nor a Docker CLI.
 
-1. Submit at least two distinct tar contexts containing `FROM scratch`, `COPY payload /fixture`, and independent payload bytes. Use BuildKit `version=2`, `networkmode=none` and `outputs=[{"type":"cacheonly"}]` on the native build endpoint. This requires no pull, registry, external Dockerfile frontend or Buildx plugin. Positively observe at least one eligible selected record and one independent unselected sentinel.
+1. Submit at least two distinct tar contexts containing `FROM scratch`, `COPY payload /fixture`, and independent payload bytes. For the 28.3.3 reference procedure, use BuildKit `version=2`, `networkmode=none` and `outputs=[{"type":"cacheonly"}]` on the native build endpoint. For Docker 29.10.2 use the [fixture below](#docker-29102-fixture) instead. This requires no pull, registry, external Dockerfile frontend or Buildx plugin. Positively observe at least one eligible selected record and one independent unselected sentinel.
 2. Submit a separate scratch build with native image export to create an image and shared-cache sentinel. Record its image identity. Create explicitly named fixture-only container and volume sentinels through the setup client, then record their identities and payload checksums where applicable.
 3. For active-reference testing, copy a trusted static fixture executable into a scratch context and keep a native build running in an explicit bounded wait with `networkmode=none`. Positively observe active cache records before attempting the negative case. Stop that fixture through its own bounded setup controller after the assertion.
 4. Capture complete exposed cache/image/container/volume inventories. Missing expected eligible, shared or active states invalidate setup; never compensate by relaxing filters or using a broad prune.
+
+### Docker 29.10.2 fixture
+
+On rootful Docker 29.10.2 (`d47b472234`, overlay2), the reference `cacheonly` request returned HTTP 500 with `exporter "" could not be found`. For steps 1 and 2 above, use the separate setup client in the isolated VM as follows. Never add these requests to Dev Cache.
+
+1. Start with empty accounting. Build three scratch contexts as above, each with a different payload such as `payload-1`, `payload-2` and `payload-3`, each followed by a newline. Send each tar as `application/x-tar` to `POST /v1.51/build?version=2&networkmode=none&t=fixture1`, changing the tag for each build. Omit `outputs`. Check each build for errors and confirm its image exists.
+2. Immediately after each of the first two builds, delete only that freshly created fixture image through the setup client (`DELETE /v1.51/images/fixture1`, then `fixture2` after its build). Preview after each deletion and record the new eligible regular record for that payload. Keep the first ID for selection and the second as an unselected sentinel. The two payloads have the same size, so use the inventory differences to distinguish them.
+3. Keep `fixture3` and verify a shared record appears. Create the named volume `sentinel` and a stopped container `keeper` from `fixture3` with command `/fixture`, network mode `none` and bind specification `sentinel:/mnt`. Compare image and container IDs, volume names and the checksum of the container's archived `/fixture` contents before and after the selection tests. Continue with the remaining fixtures and matrix for qualification.
+
+A partial offline run on Linux 6.18.71-2-lts x86_64 used the direct `/usr/bin/dockerd` listener and API 1.51. The engine advertised 1.40–1.57, an empty platform name and the Moby v2 module described in ADR 0099. Preview reported `verified-local-dockerd`. A rootless expectation failed with exit 4, and including the shared record blocked the selection with exit 3. Applying just the first ID removed that ID alone, leaving eight others. The eligible estimate fell from 30,875 to 30,865 bytes and the engine reported 10 bytes reclaimed. Repeating the apply returned exit 0 with `changed=false`. The image, container, volume name and container payload checks matched.
+
+This was a debug build of Dev Cache 0.1.16 with `experimental-container-cache` on base `791398d` plus the provider recognition change in #241 (binary SHA-256 `0a44380a59f1d34c31c1ae06c6a619ddb7ae722000f9ba6c482a4a28dafd51fa`). Build info reported `experimental-unqualified` and unknown source revision. The embedded BuildKit version was unconfirmed. All other native cases, including active builds, races, rootless operation, other backends and the reference engine, remain NOT RUN. This result does not qualify a release.
 
 ### Acceptance matrix
 

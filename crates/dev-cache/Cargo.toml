@@ -9,7 +9,7 @@ description = "Route disposable development caches through owned, inspectable in
 
 [features]
 default = []
-# Native Docker acceptance is NOT RUN. Never enable in the stable release recipe.
+# Native Docker acceptance is incomplete. Never enable in the stable release recipe.
 experimental-container-cache = ["dep:socket2"]
 
 [dependencies]
