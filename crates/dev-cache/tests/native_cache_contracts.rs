@@ -707,6 +707,54 @@ fn unsupported_engine_capabilities_are_not_interpreted_as_empty_cache() {
 }
 
 #[test]
+fn unbranded_moby_engine_supports_accounting_without_granting_locality() {
+    let mut distro = version();
+    distro["Platform"]["Name"] = json!("");
+    distro["Components"] = json!([
+        {"Name":"Engine","Details":{"Module":"github.com/moby/moby/v2"}},
+        {"Name":"containerd","Details":{"GitCommit":"fixture"}}
+    ]);
+    for (args, status) in [(vec![], 0), (apply_args(&["a1"]), 3)] {
+        let mut steps = observe(json!([record("a1", "regular", 10)]));
+        steps[0] = Step::json("GET", VERSION, distro.clone());
+        let fixture = Fixture::new(steps);
+        let result = run(&fixture, &args, status);
+        assert_eq!(result["scope"]["backend_locality"], "unverified");
+        assert_eq!(result["before"]["reclaimable_record_bytes_estimate"], 10);
+        if status == 3 {
+            assert_unmutated(&result, "native-daemon-locality-unverified");
+        }
+        fixture.finish();
+    }
+}
+
+#[test]
+fn unbranded_docker_requires_one_engine_with_exact_moby_module() {
+    let engine = json!({"Name":"Engine","Details":{"Module":"github.com/moby/moby/v2"}});
+    for (platform, components) in [
+        ("", json!([])),
+        ("", json!([{"Name":"Engine"}])),
+        (
+            "",
+            json!([{"Name":"Engine","Details":{"Module":"github.com/moby/moby/v20"}}]),
+        ),
+        (
+            "",
+            json!([{"Name":"Other","Details":{"Module":"github.com/moby/moby/v2"}}]),
+        ),
+        ("", json!([engine, engine])),
+        ("Podman Engine", json!([engine])),
+    ] {
+        let mut incompatible = version();
+        incompatible["Platform"]["Name"] = json!(platform);
+        incompatible["Components"] = components;
+        let fixture = Fixture::new(vec![Step::json("GET", VERSION, incompatible)]);
+        assert_unmutated(&run(&fixture, &[], 3), "unsupported-native-provider");
+        fixture.finish();
+    }
+}
+
+#[test]
 fn permission_denied_before_mutation_is_value_free_and_unchanged() {
     let fixture = Fixture::new(vec![Step::status(
         "GET",

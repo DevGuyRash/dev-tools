@@ -164,6 +164,36 @@ struct Version {
     min_api_version: String,
     #[serde(rename = "Platform")]
     platform: Platform,
+    #[serde(rename = "Components", default)]
+    components: Vec<EngineComponent>,
+}
+#[derive(Deserialize)]
+struct EngineComponent {
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(rename = "Details")]
+    details: Option<ComponentDetails>,
+}
+#[derive(Deserialize)]
+struct ComponentDetails {
+    #[serde(rename = "Module")]
+    module: Option<String>,
+}
+impl Version {
+    fn identifies_docker(&self) -> bool {
+        if !self.platform.name.is_empty() {
+            return self.platform.name.starts_with("Docker Engine");
+        }
+        // Some distro builds omit the branding. Require unambiguous Moby
+        // identity in that case. Apply still requires independent peer proof.
+        let mut engines = self.components.iter().filter(|item| item.name == "Engine");
+        engines
+            .next()
+            .and_then(|engine| engine.details.as_ref())
+            .and_then(|details| details.module.as_deref())
+            == Some("github.com/moby/moby/v2")
+            && engines.next().is_none()
+    }
 }
 #[derive(Deserialize)]
 struct Platform {
@@ -363,7 +393,7 @@ fn api_version(value: &str) -> Option<(u32, u32)> {
 }
 fn observe_scope(transport: &mut impl Transport) -> Result<Scope, Failure> {
     let version: Version = json(&transport.get("/version")?)?;
-    if !version.platform.name.starts_with("Docker Engine")
+    if !version.identifies_docker()
         || api_version(&version.api_version).is_none_or(|v| v < (1, 51))
         || api_version(&version.min_api_version).is_none_or(|v| v > (1, 51))
     {
