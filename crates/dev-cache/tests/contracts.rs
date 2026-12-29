@@ -1823,17 +1823,13 @@ fn older_cargo_preserves_native_targets_and_still_uses_sccache() {
     fs::set_permissions(&sccache, fs::Permissions::from_mode(0o755)).expect("sccache mode");
     let path = std::env::join_paths([upstream, PathBuf::from("/usr/bin")]).expect("PATH");
 
-    let output = Command::new(alias)
+    let output = isolated_command(&alias, temp.path())
         .arg("check")
         .current_dir(project)
         .env("PATH", path)
         .env("DEV_CACHE_CONFIG", config_path)
         .env("DEV_CACHE_REAL_CARGO", real)
         .env("CARGO_HOME", cargo_home)
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("SCCACHE_DIR")
         .output()
         .expect("older Cargo");
     assert!(
@@ -2110,15 +2106,20 @@ fn doctor_reports_an_invalid_root_without_aborting() {
 
 #[cfg(unix)]
 fn diagnostic_command(home: &Path, root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_dev-cache"));
+    let mut command = isolated_command(Path::new(env!("CARGO_BIN_EXE_dev-cache")), home);
     command
-        .env_clear()
-        .env("HOME", home)
         .env("PATH", "/nonexistent")
         .current_dir(home)
         .arg("--root")
         .arg(root)
         .args(["--mode", "on"]);
+    command
+}
+
+#[cfg(unix)]
+fn isolated_command(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear().env("HOME", home);
     // Keep runtime-domain identity equal to the parent-created fixture on WSL,
     // without inheriting operational configuration or tool-search authority.
     for name in ["WSL_DISTRO_NAME", "WSL_INTEROP", "COMPUTERNAME"] {
