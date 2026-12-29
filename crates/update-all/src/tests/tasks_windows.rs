@@ -423,8 +423,9 @@ An unexpected error occurred while executing the command:
 fn capture_pipe_holder() {
     use std::io::Write;
 
-    println!("child-started");
-    std::io::stdout().flush().unwrap();
+    let mut out = std::io::stdout();
+    writeln!(out, "child-started").unwrap();
+    out.flush().unwrap();
     std::thread::sleep(std::time::Duration::from_secs(15));
 }
 
