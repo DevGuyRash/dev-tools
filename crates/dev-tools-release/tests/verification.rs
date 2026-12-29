@@ -799,6 +799,47 @@ fn the_published_list_is_used_and_a_release_listed_without_assets_stays_the_newe
 }
 
 #[test]
+fn one_fresh_listing_routes_products_independently_across_all_pages() {
+    use dev_tools_release::ProductReleaseIndex;
+
+    let first = "https://api.github.com/repos/example/tools/releases?per_page=2";
+    let second = format!("{first}&page=2");
+    let mut requests = Vec::new();
+    let index = ProductReleaseIndex::fetch(Some(first), |url, limit| {
+        requests.push(url.to_owned());
+        let page = match url {
+            u if u == first => json!([
+                {"tag_name": "broken/v1.0.0", "draft": false, "prerelease": false, "assets": [
+                    {"name": "dev-tools-root.json", "browser_download_url": "https://github.com/first"},
+                    {"name": "dev-tools-root.json", "browser_download_url": "https://github.com/second"}
+                ]},
+                {"tag_name": "one/v1.0.0", "draft": false, "prerelease": false, "assets": []}
+            ]),
+            u if u == second => json!([
+                {"tag_name": "two/v2.0.0", "draft": false, "prerelease": false, "assets": []}
+            ]),
+            _ => panic!("unexpected pagination request {url}"),
+        };
+        let bytes = serde_json::to_vec(&page).unwrap();
+        assert!(bytes.len() as u64 <= limit);
+        Ok(bytes)
+    }).unwrap();
+    assert_eq!(requests, [first.to_owned(), second]);
+    assert_eq!(index.latest("one").unwrap().version.to_string(), "1.0.0");
+    assert!(index
+        .latest("broken")
+        .unwrap_err()
+        .to_string()
+        .contains("exactly one"));
+    assert!(index
+        .latest("missing")
+        .unwrap_err()
+        .to_string()
+        .contains("no stable"));
+    assert_eq!(index.latest("two").unwrap().version.to_string(), "2.0.0");
+}
+
+#[test]
 fn a_plain_file_can_replace_the_release_list() {
     // A file server ignores the page number and returns the same list again.
     let tags = (0..40)

@@ -1,18 +1,18 @@
-mod app;
-mod build_info;
-mod category;
-mod cli;
-mod completions;
-mod config;
-mod logging;
-mod release;
-mod restart;
-mod runs;
-mod sections;
-mod tasks;
-mod ui;
-mod updaters;
-mod util;
+pub(crate) mod app;
+pub(crate) mod build_info;
+pub(crate) mod category;
+pub(crate) mod cli;
+pub(crate) mod completions;
+pub(crate) mod config;
+pub(crate) mod logging;
+pub(crate) mod release;
+pub(crate) mod restart;
+pub(crate) mod runs;
+pub(crate) mod sections;
+pub(crate) mod tasks;
+pub(crate) mod ui;
+pub(crate) mod updaters;
+pub(crate) mod util;
 
 use anyhow::Result;
 

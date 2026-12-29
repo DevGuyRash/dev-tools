@@ -33,6 +33,45 @@ pub(super) fn bundle(bundle: &OfflineBundlePaths) -> Result<Activation> {
     mutation::bundle(bundle)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn apply_if_installed(paths: Paths) -> Result<InstalledUpdate> {
+    let policy = UpdatePolicy::standard(ProductId::parse(Product::UpdateAll.id())?);
+    let request = OperationRequest::apply(false);
+    let checked_at = now_unix();
+    let mut adapter = mutation::MutationAdapter::new(Ok(paths.clone()), checked_at, request);
+    adapter.discovery = Some(discovery::Callback::default());
+    let result = execute(&policy, request, checked_at, &mut adapter);
+    if result.exit_code != 0 {
+        return Ok(InstalledUpdate::Failure(result));
+    }
+    let before = adapter
+        .initial
+        .as_ref()
+        .and_then(InstallationSnapshot::version)
+        .map(ToString::to_string);
+    let candidate = result.available_version.clone();
+    if result.cache_freshness != Some(dev_tools_product::CacheFreshness::Fresh)
+        || result.installed_version.is_none()
+        || result.installed_version != candidate
+        || !matches!(
+            result.outcome,
+            dev_tools_product::OperationOutcome::NoOp
+                | dev_tools_product::OperationOutcome::Updated
+        )
+    {
+        bail!("managed update did not confirm the authenticated candidate");
+    }
+    let mut update = ProductUpdate::new(
+        legacy_common_activation(&paths, result)?,
+        &paths,
+        before,
+        candidate,
+        Some(checked_at),
+    );
+    update.discovery = adapter.discovery.and_then(|d| d.fetched);
+    Ok(InstalledUpdate::Activation(Box::new(update)))
+}
+
 fn run(request: OperationRequest) -> Result<OperationResultV2> {
     let policy = UpdatePolicy::standard(ProductId::parse("update-all")?);
     let paths = Paths::resolve(Product::UpdateAll);
@@ -81,7 +120,7 @@ struct CandidateCache {
 
 pub(super) fn candidate_authority() -> ReleaseAuthority {
     ReleaseAuthority {
-        trusted_root_key: env!("UPDATE_ALL_TRUST_ROOT_PUBLIC_KEY").into(),
+        trusted_root_key: trusted_root_key().into(),
         product: Product::UpdateAll.id().into(),
         accepted_manifest_schemas: vec!["dev-tools-product-v2".into()],
         target: target_id(),
@@ -312,11 +351,12 @@ impl UpdateAdapter for CommonAdapter {
             .map_err(|_| UpdateError::new(UpdateErrorKind::InvalidConfiguration))?;
         #[cfg(target_os = "linux")]
         return Self::refresh_with(paths, self.checked_at_unix, || {
-            let (root_url, manifest_url) = resolve_release_urls(Product::UpdateAll)?;
-            Ok(ReleaseMetadata {
-                root: https_get(&root_url, None, METADATA_LIMIT)?.bytes,
-                manifest: https_get(&manifest_url, None, METADATA_LIMIT)?.bytes,
-            })
+            let location = resolve_release_urls(Product::UpdateAll)?;
+            let metadata = location.metadata()?;
+            let verified = verify_release_metadata(&metadata, &candidate_authority())
+                .map_err(|_| IntegrityFailure("release metadata was rejected".into()))?;
+            location.require_version(&verified.version.to_string())?;
+            Ok(metadata)
         });
         #[cfg(not(target_os = "linux"))]
         Err(UpdateError::new(UpdateErrorKind::Unsupported))

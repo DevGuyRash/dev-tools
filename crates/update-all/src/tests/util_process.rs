@@ -177,8 +177,7 @@ fn capture_timeout_preserves_partial_output_and_settles_owned_io() {
             Arc::new(move |value| spawned.store(value, Ordering::SeqCst));
         let exited = Arc::new(AtomicBool::new(false));
         let exit_callback = exited.clone();
-        let on_exit: Arc<dyn Fn() + Send + Sync> =
-            Arc::new(move || exit_callback.store(true, Ordering::SeqCst));
+        let on_exit: ExitCallback = Arc::new(move |_| exit_callback.store(true, Ordering::SeqCst));
         let (sender, receiver) = mpsc::channel();
         let error = if use_pty {
             run_capture_with_pty_options(
@@ -213,6 +212,7 @@ fn capture_timeout_preserves_partial_output_and_settles_owned_io() {
                 true,
                 None,
                 Some(receiver),
+                &StreamOptions::default(),
             )
             .err()
             .expect("runner deadline must remain failure")
@@ -444,7 +444,7 @@ while :; do sleep 1; done
             Arc::new(|_, _| {}),
             Arc::new(move || cancel_for_thread.load(Ordering::SeqCst)),
             Arc::new(|_| {}),
-            Arc::new(|| {}),
+            Arc::new(|_| {}),
         )
     });
 
@@ -600,7 +600,7 @@ printf 'selection=%s\n' "$selection"
         }),
         Arc::new(|| false),
         Arc::new(|_| {}),
-        Arc::new(|| {}),
+        Arc::new(|_| {}),
         CaptureGuard {
             stall_timeout: Duration::ZERO,
             max_line_bytes: 8192,

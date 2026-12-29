@@ -139,3 +139,7 @@ print_stderr = "deny"
 # )]
 
 # rust-development-skill:clippy-lints:end
+
+[[test]]
+name = "signed_ordinary"
+harness = false

@@ -4062,6 +4062,7 @@ cat <<'EOF' >&2
 AUR Dependency (1): lib32-gstreamer-1.28.3-1
 AUR Explicit (2): gibo-bin-3.0.22-1, lib32-gst-plugins-base-libs-1.28.3-1
 upgrading linux-lts...
+:: Running post-transaction hooks...
 ==> ERROR: One or more files did not pass the validity check!
  -> error downloading sources: HOME_PLACEHOLDER/.cache/yay/gibo-bin
  -> error making: gibo-bin-exit status 1

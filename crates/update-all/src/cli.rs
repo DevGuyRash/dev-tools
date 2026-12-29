@@ -1650,6 +1650,14 @@ impl CommonUpdateCli {
                 (json, "rollback", crate::release::common_rollback()?)
             }
         };
+        Self::emit(json, operation, result)
+    }
+
+    fn emit(
+        json: bool,
+        operation: &str,
+        result: dev_tools_product::OperationResultV2,
+    ) -> Result<()> {
         if json {
             crate::ua_outln!("{}", serde_json::to_string(&result)?);
         } else {
@@ -1971,10 +1979,21 @@ impl ProductCli {
                 }
             }
             ProductCmd::Update(cli) => cli.run(crate::release::update)?,
-            ProductCmd::UpdateIfInstalled(cli) => emit_release_result(
-                crate::release::update_if_installed(cli.product.into())?,
-                cli.json,
-            ),
+            ProductCmd::UpdateIfInstalled(cli) => {
+                use crate::release::InstalledUpdate;
+                let update = match crate::release::update_if_installed(cli.product.into())? {
+                    InstalledUpdate::Activation(update) => update,
+                    #[cfg(target_os = "linux")]
+                    InstalledUpdate::Failure(result) => {
+                        return CommonUpdateCli::emit(cli.json, "apply", result);
+                    }
+                };
+                if cli.json {
+                    crate::ua_outln!("{}", serde_json::to_string_pretty(&update)?);
+                } else {
+                    emit_release_result(update.activation, false)
+                }
+            }
             ProductCmd::Rollback(cli) => {
                 emit_release_result(crate::release::rollback(cli.product.into())?, cli.json)
             }

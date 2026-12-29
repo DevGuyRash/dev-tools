@@ -19,7 +19,7 @@ pub use https::{
     canonical_https_host, probe_https_location, resolve_https_reference, HttpsAdmissionFailure,
 };
 pub use product_releases::{
-    latest_product_release, product_artifact_url_policy, product_https_policy,
+    latest_product_release, product_artifact_url_policy, product_https_policy, ProductReleaseIndex,
     PRODUCT_DOWNLOAD_BASE,
 };
 pub use stream::{fetch_artifact_to_staging, ArtifactTransferError, ArtifactTransferErrorKind};
@@ -1138,7 +1138,28 @@ pub fn select_stable_release_assets_with_fallback(
     manifest_asset_name: &str,
     canonical_download_base: Option<&str>,
 ) -> Result<SelectedReleaseAssets> {
+    let releases = parse_release_candidates(releases_json)?;
+    select_release_candidates(
+        &releases,
+        product,
+        root_asset_name,
+        manifest_asset_name,
+        canonical_download_base,
+    )
+}
+
+fn parse_release_candidates(releases_json: &[u8]) -> Result<Vec<ReleaseCandidate>> {
     require_bounded(releases_json, RELEASE_INDEX_LIMIT, "release index")?;
+    serde_json::from_slice(releases_json).context("parse stable release index")
+}
+
+fn select_release_candidates(
+    releases: &[ReleaseCandidate],
+    product: &str,
+    root_asset_name: &str,
+    manifest_asset_name: &str,
+    canonical_download_base: Option<&str>,
+) -> Result<SelectedReleaseAssets> {
     let safe_asset_name = |name: &str| {
         !name.is_empty()
             && name.len() <= 128
@@ -1154,8 +1175,6 @@ pub fn select_stable_release_assets_with_fallback(
     {
         bail!("stable release selection is incomplete");
     }
-    let releases: Vec<ReleaseCandidate> =
-        serde_json::from_slice(releases_json).context("parse stable release index")?;
     let prefix = format!("{product}/v");
     let (version, release) = releases
         .iter()

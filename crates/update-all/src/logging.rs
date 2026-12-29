@@ -14,6 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub struct RunLogSink {
+    pub(crate) run_lock_ms: std::sync::OnceLock<u64>,
+    pub(crate) startup_approval_ms: std::sync::OnceLock<u64>,
+    pub(crate) executions: crate::tasks::execution::Executions,
     build_info: dev_tools_product::BuildInfo,
     run_dir: PathBuf,
     run_id: String,
@@ -55,6 +58,9 @@ impl RunLogSink {
         let event_file_path = run_dir.join("events.jsonl");
         let event_file = open_append(&event_file_path)?;
         let sink = Self {
+            executions: Default::default(),
+            run_lock_ms: Default::default(),
+            startup_approval_ms: Default::default(),
             build_info,
             run_dir,
             run_id: run_id.clone(),
@@ -485,6 +491,8 @@ impl RunLogSink {
         payload["selected_tasks"] = serde_json::to_value(&selected)?;
         payload["unstarted_tasks"] = serde_json::to_value(unstarted)?;
         payload["artifact_updated_unix_ms"] = now.into();
+        payload["run_lock_ms"] = self.run_lock_ms.get().copied().into();
+        payload["startup_approval_ms"] = self.startup_approval_ms.get().copied().into();
         payload["ui_wait_ms"] = now
             .saturating_sub(payload["tasks_ended_unix_ms"].as_u64().unwrap_or(now))
             .into();

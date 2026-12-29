@@ -10,7 +10,8 @@ pub(super) struct MutationAdapter {
     metadata: Option<ReleaseMetadata>,
     evidence: Option<Vec<ReleaseMetadata>>,
     cache_expected: Option<Option<ArtifactIdentity>>,
-    initial: Option<InstallationSnapshot>,
+    pub(super) initial: Option<InstallationSnapshot>,
+    pub(super) discovery: Option<discovery::Callback>,
     bundle: Option<OfflineBundlePaths>,
     bundle_payload: Option<Vec<u8>>,
 }
@@ -32,6 +33,7 @@ impl MutationAdapter {
             evidence: None,
             cache_expected: None,
             initial: None,
+            discovery: None,
             bundle: None,
             bundle_payload: None,
         }
@@ -267,6 +269,8 @@ fn mutation_failure(error: anyhow::Error) -> UpdateError {
 
 impl UpdateAdapter for MutationAdapter {
     fn inspect(&mut self) -> Result<InstallationSnapshot, UpdateError> {
+        #[cfg(test)]
+        let _phase = FixturePhase::begin("observation");
         let paths = self.paths()?;
         let snapshot = (|| {
             let layout =
@@ -333,20 +337,23 @@ impl UpdateAdapter for MutationAdapter {
         self.acquire(&paths)?;
         let mut ledger = protocol::observation_ledger(&paths).map_err(authority)?;
         let mut local = self.capture_cache(&paths)?;
-        let (root_url, manifest_url) = resolve_release_urls(Product::UpdateAll)
+        let location = match &mut self.discovery {
+            Some(discovery) => discovery.resolve(Product::UpdateAll),
+            None => resolve_release_urls(Product::UpdateAll),
+        }
+        .map_err(|_| UpdateError::new(UpdateErrorKind::Network))?;
+        #[cfg(test)]
+        let _phase = FixturePhase::begin("metadata");
+        let metadata = location
+            .metadata()
             .map_err(|_| UpdateError::new(UpdateErrorKind::Network))?;
-        let metadata = ReleaseMetadata {
-            root: https_get(&root_url, None, METADATA_LIMIT)
-                .map_err(|_| UpdateError::new(UpdateErrorKind::Network))?
-                .bytes,
-            manifest: https_get(&manifest_url, None, METADATA_LIMIT)
-                .map_err(|_| UpdateError::new(UpdateErrorKind::Network))?
-                .bytes,
-        };
         // This temporary ledger validates monotonic admission but is not a
         // replacement for durable acceptance before activation.
         let (verified, _) = ledger
             .accept_release_metadata(&candidate_authority(), &metadata)
+            .map_err(|_| UpdateError::new(UpdateErrorKind::Authenticity))?;
+        location
+            .require_version(&verified.version.to_string())
             .map_err(|_| UpdateError::new(UpdateErrorKind::Authenticity))?;
         local.push(metadata.clone());
         let mut fetch = Self::retained_metadata;
@@ -479,6 +486,8 @@ impl UpdateAdapter for MutationAdapter {
         self.apply(candidate)
     }
     fn apply(&mut self, candidate: &AuthenticatedCandidate) -> Result<bool, UpdateError> {
+        #[cfg(test)]
+        let _phase = FixturePhase::begin("activation");
         let paths = self.paths()?;
         if self.lease.is_none() {
             return Err(authority("release lease is absent").with_changed(false));
