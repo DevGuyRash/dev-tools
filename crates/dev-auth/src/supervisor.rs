@@ -63,9 +63,18 @@ impl WorkloadLaunchFailure {
     }
 }
 
+/// Operator diagnostic shared by direct aliases and explicit launches. Machine
+/// consumers use `error_kind` instead.
 impl std::fmt::Display for WorkloadLaunchFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.error_kind())
+        formatter.write_str(self.error_kind())?;
+        match self {
+            Self::DispatcherExitedBeforeHandoff => {
+                formatter.write_str(": check the dispatcher and approval session first")
+            }
+            Self::EnvironmentHandoffTimedOut => formatter.write_str(": the workload may or may not have started; check workload state before retrying. If approval was needed, use a session where you can answer the approval prompt"),
+            Self::DispatcherStart | Self::EnvironmentHandoff => Ok(()),
+        }
     }
 }
 

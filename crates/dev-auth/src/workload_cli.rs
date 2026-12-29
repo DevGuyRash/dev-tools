@@ -148,6 +148,15 @@ pub(super) fn help() -> String {
 }
 
 fn finish(result: ExecutionResult, sink: Option<ResultDestination>) -> anyhow::Result<i32> {
+    let diagnostic = result.error_kind;
+    finish_with_diagnostic(result, sink, diagnostic)
+}
+
+fn finish_with_diagnostic(
+    result: ExecutionResult,
+    sink: Option<ResultDestination>,
+    diagnostic: Option<impl std::fmt::Display>,
+) -> anyhow::Result<i32> {
     let code = result.exit_code;
     if let Some(sink) = sink {
         if sink.finish(&result).is_err() {
@@ -155,8 +164,8 @@ fn finish(result: ExecutionResult, sink: Option<ResultDestination>) -> anyhow::R
             return Ok(1);
         }
     }
-    if let Some(kind) = result.error_kind {
-        eprintln!("dev-auth: workload launch {kind}");
+    if let Some(diagnostic) = diagnostic {
+        eprintln!("dev-auth: workload launch {diagnostic}");
     }
     Ok(code)
 }
@@ -229,10 +238,13 @@ fn finish_native_outcome(
             crate::workload_status_code(status)
         }
         Err(error) => {
-            let kind = error
-                .downcast_ref::<dev_auth::supervisor::WorkloadLaunchFailure>()
-                .map_or("operational", |failure| failure.error_kind());
-            finish(ExecutionResult::launch("failed", None, 1).error(kind), sink)
+            let result = ExecutionResult::launch("failed", None, 1);
+            match error.downcast_ref::<dev_auth::supervisor::WorkloadLaunchFailure>() {
+                Some(failure) => {
+                    finish_with_diagnostic(result.error(failure.error_kind()), sink, Some(failure))
+                }
+                None => finish(result.error("operational"), sink),
+            }
         }
     }
 }
@@ -398,6 +410,19 @@ mod tests {
             std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             let path = root.path().join("result.json");
             let sink = ResultDestination::reserve(&path).unwrap();
+            let diagnostic = failure.to_string();
+            if failure == WorkloadLaunchFailure::EnvironmentHandoffTimedOut {
+                assert!(diagnostic.starts_with("environment_handoff_timed_out:"));
+                assert!(diagnostic.contains("check workload state before retrying"));
+                assert!(
+                    diagnostic.contains("use a session where you can answer the approval prompt")
+                );
+            } else if failure == WorkloadLaunchFailure::DispatcherExitedBeforeHandoff {
+                assert!(diagnostic.starts_with("dispatcher_exited_before_handoff:"));
+                assert!(diagnostic.contains("check the dispatcher and approval session"));
+            } else {
+                assert_eq!(diagnostic, expected_kind);
+            }
             let error = anyhow::anyhow!("private underlying path, argument and credential fixture")
                 .context(failure)
                 .context("private outer fixture detail");

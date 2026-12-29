@@ -1,5 +1,7 @@
 # Active work
 
+- **Dev Auth #212** (`fix/approval-ux-212`). Workload approval fallback still needs a native signal that distinguishes an unanswered request and confirms the desktop dialog closed. The current pkexec exit and environment handoff timeout cannot establish both.
+
 - **Port Guard** (ADR 0151) is on `main` as source only. Its first release waits for the owner to start it. It needs the common `update` commands, the release registry entry, and acceptance with real Tailscale, Docker and UFW installations. No branch is open for these.
 - **Update All local planner**, branch `perf/update-all-local-plan` (ADR 0052): additive process-free selection, not a fast ordinary run. Pending fresh review, provider-owned evidence classification and comparative native process-to-settled-report / dashboard-to-dismiss acceptance.
 - Update All generic lock diagnostics, PR #116: source and controlled Linux CLI validation pass. One socket fixture remains blocked by the cloud sandbox and fails identically on baseline. Release and desktop installation remain pending; no installed product changed.
