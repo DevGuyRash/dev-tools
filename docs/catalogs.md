@@ -2,7 +2,7 @@
 
 External catalogs extend `update-all` without recompilation. Embedded public tasks use the `builtin/` namespace; managed private catalogs should use an owner namespace; current-user catalogs should use `local/`. Fully qualified task IDs must be unique and no source overrides another.
 
-Catalog origin does not create a dashboard section. Functional category controls presentation: System Packages, Developer Tools, Agent Tooling, Mobile & Reverse Engineering, Game Development, and Maintenance.
+The dashboard groups tasks by [functional category](../crates/update-all/README.md#local-task-preview) across catalogs. Built-in group labels and their category aliases select the same tasks. Other categories retain their own headings. Tasks without a category appear under Custom.
 
 Catalog validation covers schema and namespaces, engine and adapter protocol compatibility, dependencies and ordering, resource locks, authority claims, elevation, interactivity, result protocol, and reporting.
 

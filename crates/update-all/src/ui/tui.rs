@@ -527,7 +527,7 @@ impl Model {
             TaskRow {
                 id,
                 label,
-                category,
+                category: crate::category::canonical(&category).to_string(),
                 depends_on,
                 accepts_input,
                 input_enabled: false,
@@ -2902,16 +2902,8 @@ fn task_render_plan(model: &Model, visible_rows: usize, inner_width: usize) -> T
     TaskRenderPlan { items, row_to_task }
 }
 
-fn functional_group_label(category: &str) -> &'static str {
-    match category {
-        "system" | "system-packages" => "System Packages",
-        "language" | "developer-tools" => "Developer Tools",
-        "agent-tooling" => "Agent Tooling",
-        "android-mobile" | "mobile-reverse-engineering" => "Mobile & Reverse Engineering",
-        "game-dev" | "game-development" => "Game Development",
-        "maintenance" => "Maintenance",
-        _ => "Developer Tools",
-    }
+fn functional_group_label(category: &str) -> String {
+    sanitize_log_line(&crate::category::display_name(category))
 }
 
 fn fit_task_status_detail(status: &str, detail: Option<&str>, inner_width: usize) -> String {

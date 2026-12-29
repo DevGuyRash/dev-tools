@@ -148,3 +148,16 @@ fn config_validation_preserves_unknown_reference_diagnostics() {
         );
     }
 }
+
+#[test]
+fn config_validation_expands_category_aliases_before_checking_cycles() {
+    let catalog = format!("{REFRESH}category = \"game-development\"\n");
+    let inline_report = format!(
+        "{}after = [\"game-dev\"]\n",
+        REPORT.replace("[tasks.", "[updaters.tasks.")
+    );
+    assert_invalid(
+        validate(&catalog, &inline_report, true),
+        &["cycle", "local/refresh", "local/report"],
+    );
+}

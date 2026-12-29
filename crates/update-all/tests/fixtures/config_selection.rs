@@ -10,7 +10,10 @@ fn main() {
     }
     let root = PathBuf::from(env::var_os("CONFIG_SELECTION_FIXTURE_ROOT").unwrap());
     assert_eq!(args.len(), 1, "exactly one fixture marker is required");
-    assert!(matches!(args[0].as_str(), "fallback" | "selected" | "cli"));
+    assert!(matches!(
+        args[0].as_str(),
+        "fallback" | "selected" | "cli" | "update" | "ordered" | "healthy" | "prepare"
+    ));
     fs::write(root.join(format!("{}.marker", args[0])), "executed\n").unwrap();
     println!("{} configuration marker completed", args[0]);
 }

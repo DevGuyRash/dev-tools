@@ -3,6 +3,7 @@ mod package_authority;
 pub(crate) mod recovery;
 mod services;
 
+use crate::category;
 use crate::completions::{completion_sync, resolve_completion_shells, CompletionSyncArgs};
 use crate::completions::{CompletionSyncRecordStatus, CompletionSyncResult};
 use crate::config::{
@@ -71,8 +72,7 @@ const FORCED_CANCEL_TIMEOUT_DETAIL: &str = "forced shutdown after cancel-all gra
 const EXTERNAL_MANAGER_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const NO_TASK_DETAIL: &str = "no detail";
 const DIRECT_COMMAND_MODE: &str = "direct";
-const UNCATEGORIZED_TASK_CATEGORY: &str = "uncategorized";
-const UNCATEGORIZED_TASK_CATEGORY_DISPLAY: &str = "Uncategorized";
+const UNCATEGORIZED_TASK_CATEGORY: &str = "Uncategorized";
 const TASK_CATEGORY_COLUMN_MAX_WIDTH: usize = 30;
 const COMMAND_DIAGNOSTIC_SAMPLE_LIMIT: usize = 5;
 const STRUCTURED_TEXT_LIMIT_BYTES: usize = 512;
@@ -2051,7 +2051,11 @@ pub fn run_async(ctx: AsyncContext) -> Result<()> {
         });
     }
 
-    for spec in &specs {
+    // Dependencies may interleave groups in execution order. Group the
+    // dashboard registrations without changing the scheduler's task order.
+    let mut registrations = specs.iter().collect::<Vec<_>>();
+    registrations.sort_by_key(|spec| (category::rank(&spec.category), &spec.category));
+    for spec in registrations {
         let accepts_input = matches!(
             &spec.kind,
             TaskKind::Command(cmd) if command_supports_dashboard_input(cmd, &ctx.interactive_runtime)
@@ -9408,9 +9412,8 @@ pub(crate) fn validate_catalog_task_order(
                 }),
         )
         .filter(|task| {
-            (run_all_detected || include.contains(task.id) || include.contains(task.category))
-                && !exclude.contains(task.id)
-                && !exclude.contains(task.category)
+            (run_all_detected || category::selected(include, task.id, task.category))
+                && !category::selected(exclude, task.id, task.category)
         })
         .collect::<Vec<_>>();
 
@@ -9556,7 +9559,7 @@ fn build_task_specs_with_detection(
     let explicit_builtin_task_ids = only_requested
         .iter()
         .chain(include_requested.iter())
-        .filter(|selector| !builtin_categories.contains(selector.as_str()))
+        .filter(|selector| !builtin_categories.contains(category::canonical(selector)))
         .cloned()
         .collect::<BTreeSet<_>>();
     let mut selected_dependency_excludes_by_id: BTreeMap<String, BTreeSet<String>> =
@@ -9592,10 +9595,10 @@ fn build_task_specs_with_detection(
             {
                 continue;
             }
-            let explicitly_requested = only_requested.contains(detected.id.as_str())
-                || only_requested.contains(detected.category.as_str());
-            let explicitly_included = include_requested.contains(detected.id.as_str())
-                || include_requested.contains(detected.category.as_str());
+            let explicitly_requested =
+                category::selected(&only_requested, &detected.id, &detected.category);
+            let explicitly_included =
+                category::selected(&include_requested, &detected.id, &detected.category);
             if !detected.enabled_by_default {
                 continue;
             }
@@ -9643,9 +9646,9 @@ fn build_task_specs_with_detection(
 
     for custom in updater_cfg.custom_tasks.values() {
         let explicitly_requested =
-            only_requested.contains(&custom.id) || only_requested.contains(&custom.category);
+            category::selected(&only_requested, &custom.id, &custom.category);
         let explicitly_included =
-            include_requested.contains(&custom.id) || include_requested.contains(&custom.category);
+            category::selected(&include_requested, &custom.id, &custom.category);
         if !updater_cfg.run_all_detected && !explicitly_included && !explicitly_requested {
             continue;
         }
@@ -9698,12 +9701,7 @@ fn build_task_specs_with_detection(
         .map(str::to_string)
         .collect();
 
-    specs.retain(|spec| {
-        if exclude_requested.contains(&spec.id) || exclude_requested.contains(&spec.category) {
-            return false;
-        }
-        true
-    });
+    specs.retain(|spec| !category::selected(&exclude_requested, &spec.id, &spec.category));
 
     if let Some(only) = &flags.only {
         let mut unknown = Vec::new();
@@ -9720,7 +9718,7 @@ fn build_task_specs_with_detection(
             bail!("Unknown section in --only: {}", unknown.join(","));
         }
 
-        specs.retain(|spec| spec_selected_by_selectors(spec, &only_requested));
+        specs.retain(|spec| category::selected(&only_requested, &spec.id, &spec.category));
     }
 
     prune_without_required_selected_any(
@@ -9835,13 +9833,6 @@ fn record_required_selected_any(
     }
 }
 
-fn spec_selected_by_selectors(spec: &TaskSpec, selectors: &BTreeSet<String>) -> bool {
-    if selectors.is_empty() {
-        return false;
-    }
-    selectors.contains(&spec.id) || selectors.contains(&spec.category)
-}
-
 fn prune_without_required_selected_any<T>(
     tasks: &mut Vec<T>,
     identity: impl Fn(&T) -> (&str, &str),
@@ -9868,8 +9859,7 @@ fn prune_without_required_selected_any<T>(
                 return true;
             }
             required.iter().any(|selector| {
-                selected_ids.contains(selector.as_str())
-                    || selected_categories.contains(selector.as_str())
+                selector_matches_known(selector, &selected_ids, &selected_categories)
             })
         });
         if tasks.len() == before {
@@ -9894,7 +9884,7 @@ fn expand_selected_dependency_selectors(
         }
 
         for (id, category) in selected_categories_by_id {
-            if id != current_id && category == dependency {
+            if id != current_id && category == category::canonical(dependency) {
                 out.insert(id.clone());
             }
         }
@@ -9921,7 +9911,7 @@ fn selector_matches_known(
     known_ids: &BTreeSet<String>,
     known_categories: &BTreeSet<String>,
 ) -> bool {
-    known_ids.contains(selector) || known_categories.contains(selector)
+    known_ids.contains(selector) || known_categories.contains(category::canonical(selector))
 }
 
 fn order_task_specs(specs: Vec<TaskSpec>) -> Result<Vec<TaskSpec>> {
@@ -9998,10 +9988,10 @@ where
 fn task_order_key(
     id: &str,
     all_specs: &HashMap<String, TaskSpec>,
-) -> (u8, u16, String, usize, String, String) {
+) -> (usize, u16, String, usize, String, String) {
     let Some(spec) = all_specs.get(id) else {
         return (
-            u8::MAX,
+            usize::MAX,
             u16::MAX,
             String::new(),
             usize::MAX,
@@ -10012,7 +10002,7 @@ fn task_order_key(
     let root_id = task_root_id(id, all_specs);
     let root_spec = all_specs.get(root_id).unwrap_or(spec);
     (
-        task_category_rank(&root_spec.category),
+        category::rank(&root_spec.category),
         task_system_order_rank(&spec.id),
         root_spec.label.to_ascii_lowercase(),
         spec.depends_on.len(),
@@ -10038,28 +10028,15 @@ fn task_root_id<'a>(id: &'a str, specs: &'a HashMap<String, TaskSpec>) -> &'a st
         .map(|dep| task_root_id(dep, specs))
         .min_by_key(|root| {
             let Some(root_spec) = specs.get(*root) else {
-                return (u8::MAX, String::new(), String::new());
+                return (usize::MAX, String::new(), String::new());
             };
             (
-                task_category_rank(&root_spec.category),
+                category::rank(&root_spec.category),
                 root_spec.label.to_ascii_lowercase(),
                 root_spec.id.clone(),
             )
         })
         .unwrap_or(id)
-}
-
-fn task_category_rank(category: &str) -> u8 {
-    match category {
-        "system" | "system-packages" | "system packages" => 0,
-        "language" | "developer-tools" | "developer tools" => 1,
-        "agent-tooling" | "agent tooling" => 2,
-        "android-mobile" | "mobile-reverse-engineering" | "mobile & reverse engineering" => 3,
-        "game-dev" | "game-development" | "game development" => 4,
-        "maintenance" => 5,
-        "custom" => 6,
-        _ => 7,
-    }
 }
 
 fn task_system_order_rank(id: &str) -> u16 {
@@ -12773,6 +12750,7 @@ struct AttentionRow {
 
 struct OrderedTaskResult<'a> {
     task_id: &'a str,
+    category_rank: usize,
     category: String,
     label: String,
     result: &'a TaskResult,
@@ -13187,14 +13165,15 @@ fn ordered_task_results<'a>(
             .unwrap_or(UNCATEGORIZED_TASK_CATEGORY);
         rows.push(OrderedTaskResult {
             task_id,
-            category: category_display_name(category),
+            category_rank: category::rank(category),
+            category: category::display_name(category),
             label: result.label.clone(),
             result,
         });
     }
     rows.sort_by(|left, right| {
-        task_category_rank(&left.category.to_ascii_lowercase())
-            .cmp(&task_category_rank(&right.category.to_ascii_lowercase()))
+        left.category_rank
+            .cmp(&right.category_rank)
             .then_with(|| left.category.cmp(&right.category))
             .then_with(|| left.label.cmp(&right.label))
             .then_with(|| left.task_id.cmp(right.task_id))
@@ -15142,27 +15121,6 @@ fn attach_running_process_advisory(result: &mut TaskResult) {
         remediation: "Close the listed applications or shells, then rerun update-all.".to_string(),
         blocks_dependents: false,
     });
-}
-
-fn category_display_name(category: &str) -> String {
-    let category = category.trim();
-    let functional = match category {
-        "system" | "system-packages" => Some("System Packages"),
-        "language" | "developer-tools" => Some("Developer Tools"),
-        "agent-tooling" => Some("Agent Tooling"),
-        "android-mobile" | "mobile-reverse-engineering" => Some("Mobile & Reverse Engineering"),
-        "game-dev" | "game-development" => Some("Game Development"),
-        "maintenance" => Some("Maintenance"),
-        _ => None,
-    };
-    if let Some(functional) = functional {
-        return functional.to_string();
-    }
-    let mut chars = category.chars();
-    let Some(first) = chars.next() else {
-        return UNCATEGORIZED_TASK_CATEGORY_DISPLAY.to_string();
-    };
-    format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
 }
 
 fn task_status_cell_from_parts(

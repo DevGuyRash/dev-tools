@@ -141,3 +141,14 @@ Update All no longer deletes hidden NPM directories just because their names res
 ### Local task preview
 
 Run `update-all --config PATH --only CATEGORY plan` to print the tentative task list and its dependency edges as JSON. Configuration, selection and bootstrap flags go before `plan`; ordinary execution options do not apply. The command does not launch tasks or detection probes, asks for no privileges, writes no run or preferences, and does not check remote sources. A candidate whose local executable needs a probe is shown as deferred. Freshness is unknown: neither a short preview nor an empty preview means the ordinary update run has no work.
+
+The same category selectors work in `--only`, `--exclude`, configured `include` and `exclude`, and the `after`, `depends_on` and `requires_selected_any` task fields. For example, `--only developer-tools` includes tasks from both `language` and `developer-tools` across built-in, external and inline catalogs. The dashboard and reports show one functional group. Run events use the canonical name. Task IDs stay unchanged.
+
+| Canonical category | Alias | Group |
+| --- | --- | --- |
+| `system` | `system-packages` | System Packages |
+| `language` | `developer-tools` | Developer Tools |
+| `android-mobile` | `mobile-reverse-engineering` | Mobile & Reverse Engineering |
+| `game-dev` | `game-development` | Game Development |
+
+Other categories keep their own identity. A dependency that names a selected task ID still refers to that task. The `after_selected_exclude` and `depends_on_selected_exclude` lists accept only task IDs.

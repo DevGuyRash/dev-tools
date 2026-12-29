@@ -882,7 +882,7 @@ impl BuiltinTaskEntry {
             depends_on_selected_exclude: self.depends_on_selected_exclude.unwrap_or_default(),
             resource_locks: self.resource_locks.unwrap_or_default(),
             enabled_by_default: self.enabled_by_default,
-            category: self.category,
+            category: crate::category::canonical(&self.category).to_owned(),
             order_rank: self.order_rank.unwrap_or(20),
             report_parser,
             kind,
@@ -1510,7 +1510,8 @@ fn validate_builtin_catalog(tasks: Vec<BuiltinTask>) -> Result<Vec<BuiltinTask>>
             }
         }
         for selector in &task.requires_selected_any {
-            if !ids.contains(selector) && !categories.contains(selector.as_str()) {
+            if !ids.contains(selector) && !categories.contains(crate::category::canonical(selector))
+            {
                 anyhow::bail!(
                     "built-in updater catalog task '{}' requires unknown selected task selector '{}'",
                     task.id,

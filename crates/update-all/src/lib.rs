@@ -1,5 +1,6 @@
 mod app;
 mod build_info;
+mod category;
 mod cli;
 mod completions;
 mod config;
