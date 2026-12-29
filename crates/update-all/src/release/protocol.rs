@@ -63,7 +63,7 @@ struct AcceptedAuthority {
 // It must never be used for online release discovery or candidate acceptance.
 fn migration_authority(product: Product) -> ReleaseAuthority {
     ReleaseAuthority {
-        trusted_root_key: env!("UPDATE_ALL_TRUST_ROOT_PUBLIC_KEY").into(),
+        trusted_root_key: trusted_root_key().into(),
         product: product.id().into(),
         accepted_manifest_schemas: vec![
             "dev-tools-product-v2".into(),

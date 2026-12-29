@@ -1,5 +1,6 @@
 use crate::IntegrityFailure;
 mod common;
+pub(crate) mod discovery;
 mod offline;
 mod retention;
 pub(crate) use offline::{install as install_offline, OfflineBundlePaths};
@@ -267,6 +268,59 @@ pub(crate) struct Activation {
     pub path: Option<PathBuf>,
 }
 
+#[derive(Debug, Serialize)]
+pub(crate) struct ProductUpdate {
+    #[serde(flatten)]
+    pub activation: Activation,
+    operation: dev_tools_product::CommonOperation,
+    exit_code: i32,
+    evidence: UpdateEvidence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    discovery: Option<discovery::Routes>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct UpdateEvidence {
+    pub engine_version: String,
+    pub running_executable: Option<PathBuf>,
+    pub public_command: PathBuf,
+    pub path_command: Option<PathBuf>,
+    pub before_version: Option<String>,
+    pub candidate_version: Option<String>,
+    pub checked_at_unix: Option<u64>,
+}
+
+impl ProductUpdate {
+    fn new(
+        activation: Activation,
+        paths: &Paths,
+        before_version: Option<String>,
+        candidate_version: Option<String>,
+        checked_at_unix: Option<u64>,
+    ) -> Self {
+        let path_command = env::var_os("PATH").and_then(|path| {
+            let entries = env::split_paths(&path).collect::<Vec<_>>();
+            dev_tools_command::first_executable(&entries, &paths.executable_name)
+                .and_then(|file| std::path::absolute(file).ok())
+        });
+        Self {
+            activation,
+            operation: dev_tools_product::CommonOperation::UpdateApply,
+            exit_code: 0,
+            discovery: None,
+            evidence: UpdateEvidence {
+                engine_version: env!("CARGO_PKG_VERSION").into(),
+                running_executable: env::current_exe().ok(),
+                public_command: paths.public_binary.clone(),
+                path_command,
+                before_version,
+                candidate_version,
+                checked_at_unix,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct VerifiedManifest {
     root_generation: u64,
@@ -377,7 +431,7 @@ pub(crate) fn update(product: Product) -> Result<Activation> {
         return Ok(externally_managed(product, &paths));
     }
     require_current_runtime(product)?;
-    update_managed(product, &paths)
+    Ok(update_managed(product, &paths)?.activation)
 }
 
 #[cfg(test)]
@@ -387,10 +441,10 @@ fn update_for_runtime(product: Product, runtime: &RuntimeObservation) -> Result<
         return Ok(externally_managed(product, &paths));
     }
     require_accepted_runtime(product, runtime)?;
-    update_managed(product, &paths)
+    Ok(update_managed(product, &paths)?.activation)
 }
 
-fn update_managed(product: Product, paths: &Paths) -> Result<Activation> {
+fn update_managed(product: Product, paths: &Paths) -> Result<ProductUpdate> {
     update_managed_with_sources(product, paths, fetch_verified_manifest, fetch_artifact)
 }
 
@@ -399,7 +453,7 @@ fn update_managed_with_sources<FetchManifest, FetchArtifact>(
     paths: &Paths,
     fetch_manifest: FetchManifest,
     fetch_release_artifact: FetchArtifact,
-) -> Result<Activation>
+) -> Result<ProductUpdate>
 where
     FetchManifest: FnOnce(Product, &Paths, &ReleaseStateWriter<'_>) -> Result<VerifiedManifest>,
     FetchArtifact: FnOnce(&Artifact) -> Result<Vec<u8>>,
@@ -416,45 +470,54 @@ where
     }
     let (writer, mut state) = ReleaseStateWriter::begin(paths)?;
     #[cfg(unix)]
+    let prior = state.active_version.clone();
+    #[cfg(unix)]
     let recovered = adopt_legacy_installation(product, paths, &mut state)?;
     #[cfg(not(unix))]
     let recovered = false;
     let verified = fetch_manifest(product, paths, &writer)?;
     accept_manifest_metadata(&mut state, &verified)?;
-    if activation_is_current(paths, &state, &verified)? {
-        state.last_successful_check_unix = Some(now_unix());
-        writer.save(&state)?;
-        return Ok(Activation {
-            product,
-            version: Some(verified.manifest.version.clone()),
-            changed: recovered,
-            managed: true,
-            outcome: if recovered { "updated" } else { "no_op" }.into(),
-            path: Some(version_binary(paths, &verified.manifest.version)),
-        });
-    }
-    if activate_retained_verified(product, paths, &mut state, &verified)? {
-        state.last_successful_check_unix = Some(now_unix());
-        writer.save(&state)?;
-        return Ok(Activation {
-            product,
-            version: Some(verified.manifest.version.clone()),
-            changed: true,
-            managed: true,
-            outcome: "updated".into(),
-            path: Some(version_binary(paths, &verified.manifest.version)),
-        });
-    }
-    let bytes = fetch_release_artifact(&verified.artifact)?;
-    verify_artifact(&bytes, &verified.artifact)?;
-    let mut activation = activate(product, paths, &mut state, &verified, &bytes)?;
-    if recovered {
-        activation.changed = true;
-        activation.outcome = "updated".into();
-    }
-    state.last_successful_check_unix = Some(now_unix());
+    let checked_at = now_unix();
+    // A completed journal may already have synchronized the receipt here.
+    let before = state.active_version.clone();
+    #[cfg(unix)]
+    let before = if recovered {
+        prior.filter(|v| semver::Version::parse(v).is_ok())
+    } else {
+        before
+    };
+    let version = &verified.manifest.version;
+    let current = activation_is_current(paths, &state, &verified)?;
+    let activation =
+        if current || activate_retained_verified(product, paths, &mut state, &verified)? {
+            let changed = !current || recovered;
+            Activation {
+                product,
+                version: Some(version.clone()),
+                changed,
+                managed: true,
+                outcome: if changed { "updated" } else { "no_op" }.into(),
+                path: Some(version_binary(paths, version)),
+            }
+        } else {
+            let bytes = fetch_release_artifact(&verified.artifact)?;
+            verify_artifact(&bytes, &verified.artifact)?;
+            let mut activation = activate(product, paths, &mut state, &verified, &bytes)?;
+            if recovered {
+                activation.changed = true;
+                activation.outcome = "updated".into();
+            }
+            activation
+        };
+    state.last_successful_check_unix = Some(checked_at);
     writer.save(&state)?;
-    Ok(activation)
+    Ok(ProductUpdate::new(
+        activation,
+        paths,
+        before,
+        Some(version.clone()),
+        Some(checked_at),
+    ))
 }
 
 fn activation_is_current(
@@ -462,6 +525,8 @@ fn activation_is_current(
     state: &ReleaseState,
     verified: &VerifiedManifest,
 ) -> Result<bool> {
+    #[cfg(test)]
+    let _phase = FixturePhase::begin("observation");
     let version = &verified.manifest.version;
     if state.active_version.as_ref() != Some(version)
         || classify_install(Product::from_id(&verified.manifest.product)?, paths)?
@@ -525,28 +590,48 @@ pub(crate) fn install(product: Product) -> Result<Activation> {
     update(product)
 }
 
-pub(crate) fn update_if_installed(product: Product) -> Result<Activation> {
+#[derive(Debug)]
+pub(crate) enum InstalledUpdate {
+    Activation(Box<ProductUpdate>),
+    #[cfg(target_os = "linux")]
+    Failure(dev_tools_product::OperationResultV2),
+}
+
+pub(crate) fn update_if_installed(product: Product) -> Result<InstalledUpdate> {
     require_managed_release_runtime()?;
     let paths = Paths::resolve(product)?;
-    match classify_install(product, &paths)? {
-        InstallClassification::Absent => Ok(Activation {
+    let skipped = match classify_install(product, &paths)? {
+        InstallClassification::Absent => Activation {
             product,
             version: None,
             changed: false,
             managed: false,
             outcome: "not_applicable".into(),
             path: None,
-        }),
-        InstallClassification::External => Ok(externally_managed(product, &paths)),
+        },
+        InstallClassification::External => externally_managed(product, &paths),
         InstallClassification::Managed => {
             #[cfg(target_os = "linux")]
             if product == Product::UpdateAll {
-                return update(product);
+                return common::apply_if_installed(paths);
             }
             require_current_runtime(product)?;
-            update_managed(product, &paths)
+            let mut discovery = discovery::Callback::default();
+            let mut result = update_managed_with_sources(
+                product,
+                &paths,
+                |product, paths, writer| {
+                    fetch_manifest_at(product, paths, writer, discovery.resolve(product)?)
+                },
+                fetch_artifact,
+            )?;
+            result.discovery = discovery.fetched;
+            return Ok(InstalledUpdate::Activation(Box::new(result)));
         }
-    }
+    };
+    Ok(InstalledUpdate::Activation(Box::new(ProductUpdate::new(
+        skipped, &paths, None, None, None,
+    ))))
 }
 
 pub(crate) fn rollback(product: Product) -> Result<Activation> {
@@ -782,22 +867,74 @@ fn fetch_verified_manifest(
     paths: &Paths,
     writer: &ReleaseStateWriter<'_>,
 ) -> Result<VerifiedManifest> {
-    let (root_url, manifest_url) = resolve_release_urls(product)?;
-    let root_bytes = writer.fetch_cached(&root_url, &paths.root_cache, METADATA_LIMIT)?;
-    let manifest_bytes =
-        writer.fetch_cached(&manifest_url, &paths.manifest_cache, METADATA_LIMIT)?;
-    verify_downloaded_manifest(
+    fetch_manifest_at(product, paths, writer, resolve_release_urls(product)?)
+}
+
+fn fetch_manifest_at(
+    product: Product,
+    paths: &Paths,
+    writer: &ReleaseStateWriter<'_>,
+    location: ReleaseLocation,
+) -> Result<VerifiedManifest> {
+    #[cfg(test)]
+    let _phase = FixturePhase::begin("metadata");
+    let root_bytes = writer.fetch_cached(&location.root_url, &paths.root_cache, METADATA_LIMIT)?;
+    let manifest_bytes = writer.fetch_cached(
+        &location.manifest_url,
+        &paths.manifest_cache,
+        METADATA_LIMIT,
+    )?;
+    let verified = verify_downloaded_manifest(
         product,
         &ReleaseMetadata {
             root: root_bytes,
             manifest: manifest_bytes,
         },
-    )
+    )?;
+    location.require_version(&verified.manifest.version)?;
+    Ok(verified)
+}
+
+#[cfg(test)]
+pub(crate) struct FixtureSource {
+    pub root_key: String,
+    pub read: fn(&str, u64) -> Result<Vec<u8>>,
+    pub elapsed: fn(&str, Duration),
+}
+
+#[cfg(test)]
+struct FixturePhase(&'static str, std::time::Instant);
+
+#[cfg(test)]
+impl FixturePhase {
+    fn begin(name: &'static str) -> Self {
+        Self(name, std::time::Instant::now())
+    }
+}
+
+#[cfg(test)]
+impl Drop for FixturePhase {
+    fn drop(&mut self) {
+        if let Some(source) = FIXTURE_SOURCE.get() {
+            (source.elapsed)(self.0, self.1.elapsed());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) static FIXTURE_SOURCE: std::sync::OnceLock<FixtureSource> = std::sync::OnceLock::new();
+
+fn trusted_root_key() -> &'static str {
+    #[cfg(test)]
+    if let Some(source) = FIXTURE_SOURCE.get() {
+        return &source.root_key;
+    }
+    env!("UPDATE_ALL_TRUST_ROOT_PUBLIC_KEY")
 }
 
 fn release_authority(product: Product) -> ReleaseAuthority {
     ReleaseAuthority {
-        trusted_root_key: env!("UPDATE_ALL_TRUST_ROOT_PUBLIC_KEY").into(),
+        trusted_root_key: trusted_root_key().into(),
         product: product.id().into(),
         accepted_manifest_schemas: if product == Product::SkillsSync {
             vec!["dev-tools-product-v2".into(), "dev-tools-product-v1".into()]
@@ -978,6 +1115,8 @@ fn accept_manifest_metadata(state: &mut ReleaseState, verified: &VerifiedManifes
 }
 
 fn fetch_artifact(artifact: &Artifact) -> Result<Vec<u8>> {
+    #[cfg(test)]
+    let _phase = FixturePhase::begin("payload");
     let fetched = https_get(&artifact.url, None, artifact.length.saturating_add(1))?;
     Ok(fetched.bytes)
 }
@@ -1054,6 +1193,8 @@ fn activate_verified_source(
     verified: &VerifiedManifest,
     source: &Path,
 ) -> Result<Activation> {
+    #[cfg(test)]
+    let _phase = FixturePhase::begin("activation");
     let version = &verified.manifest.version;
     let report = apply_versioned_installation(
         &VersionedInstallRequest {
@@ -1303,6 +1444,13 @@ impl ReleaseStateWriter<'_> {
 }
 
 fn https_get(url: &str, etag: Option<&str>, limit: u64) -> Result<FetchResult> {
+    #[cfg(test)]
+    if let Some(source) = FIXTURE_SOURCE.get() {
+        return Ok(FetchResult {
+            bytes: (source.read)(url, limit)?,
+            etag: None,
+        });
+    }
     let validators = dev_tools_release::HttpsValidators {
         etag: etag.map(str::to_owned),
         last_modified: None,
@@ -1347,12 +1495,55 @@ fn release_https_policy() -> dev_tools_release::HttpsPolicy {
     product_https_policy(format!("update-all/{}", env!("CARGO_PKG_VERSION")))
 }
 
-fn resolve_release_urls(product: Product) -> Result<(String, String)> {
+struct ReleaseLocation {
+    root_url: String,
+    manifest_url: String,
+    expected: Option<Version>,
+}
+
+impl From<dev_tools_release::SelectedReleaseAssets> for ReleaseLocation {
+    fn from(selected: dev_tools_release::SelectedReleaseAssets) -> Self {
+        Self {
+            root_url: selected.root_url,
+            manifest_url: selected.manifest_url,
+            expected: Some(selected.version),
+        }
+    }
+}
+
+impl ReleaseLocation {
+    fn require_version(&self, version: &str) -> Result<()> {
+        if self
+            .expected
+            .as_ref()
+            .is_some_and(|tag| tag.to_string() != version)
+        {
+            return integrity("published tag and signed version disagree");
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn metadata(&self) -> Result<ReleaseMetadata> {
+        Ok(ReleaseMetadata {
+            root: https_get(&self.root_url, None, METADATA_LIMIT)?.bytes,
+            manifest: https_get(&self.manifest_url, None, METADATA_LIMIT)?.bytes,
+        })
+    }
+}
+
+fn resolve_release_urls(product: Product) -> Result<ReleaseLocation> {
     match (
         env::var("DEV_TOOLS_ROOT_URL").ok(),
         env::var("DEV_TOOLS_MANIFEST_URL").ok(),
     ) {
-        (Some(root), Some(manifest)) => return Ok((root, manifest)),
+        (Some(root), Some(manifest)) => {
+            return Ok(ReleaseLocation {
+                root_url: root,
+                manifest_url: manifest,
+                expected: None,
+            })
+        }
         (None, None) => {}
         _ => bail!("DEV_TOOLS_ROOT_URL and DEV_TOOLS_MANIFEST_URL must be set together"),
     }
@@ -1361,7 +1552,7 @@ fn resolve_release_urls(product: Product) -> Result<(String, String)> {
     let selected = latest_product_release(product.id(), list_url.as_deref(), |url, limit| {
         Ok(https_get(url, None, limit)?.bytes)
     })?;
-    Ok((selected.root_url, selected.manifest_url))
+    Ok(selected.into())
 }
 
 #[cfg(not(unix))]
@@ -1691,6 +1882,8 @@ fn adopt_legacy_installation(
     paths: &Paths,
     state: &mut ReleaseState,
 ) -> Result<bool> {
+    #[cfg(test)]
+    let _phase = FixturePhase::begin("observation");
     let layout = shared_installation_layout(product, paths)?;
     let receipt_present = path_entry_present(
         &paths.product_root.join("installation-receipt-v1.json"),
@@ -1822,6 +2015,8 @@ fn acquire_release_writer(paths: &Paths) -> Result<dev_tools_installation::Insta
     // Authority is checked on the real nearest ancestor before anything is created.
     let authority = state_document_authority(paths)?;
     prepare_product_root(paths, authority.owner_uid)?;
+    #[cfg(test)]
+    let _phase = FixturePhase::begin("writer_lock");
     dev_tools_installation::InstallationLock::try_acquire(
         &paths.product_root.join("release-writer-v1.lock"),
     )?
@@ -2516,20 +2711,31 @@ mod tests {
             let mut state = ReleaseState::default();
             accept_manifest_metadata(&mut state, &verified).unwrap();
             if stale {
-                state.active_version = Some("stale-active".into());
+                state.active_version = Some("0.9.0".into());
                 state.previous_version = Some("stale-previous".into());
             } else {
                 synchronize_installation_state(&mut state, expected);
             }
             save_state(&paths, &state).unwrap();
             for repeat in [false, true] {
-                let activation = update_managed_with_sources(
+                let update = update_managed_with_sources(
                     Product::UpdateAll,
                     &paths,
                     |_, _, _| Ok(verified.clone()),
                     |_| panic!("receipt-current recovery must not retrieve payload bytes"),
                 )
                 .unwrap();
+                let activation = update.activation;
+                let prior = if stale && !repeat && recovery != "none" {
+                    "0.9.0"
+                } else {
+                    expected.active_version.as_str()
+                };
+                assert_eq!(
+                    update.evidence.before_version.as_deref(),
+                    Some(prior),
+                    "{recovery}"
+                );
                 let state = load_state(&paths).unwrap();
                 assert_eq!(
                     state.active_version.as_deref(),
@@ -2555,7 +2761,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fail_discovery(paths: &Paths) -> Result<Activation> {
+    fn fail_discovery(paths: &Paths) -> Result<ProductUpdate> {
         update_managed_with_sources(
             Product::UpdateAll,
             paths,
@@ -3105,7 +3311,12 @@ mod tests {
         std::os::unix::fs::symlink(temp.path().join("missing-external"), &paths.public_binary)
             .unwrap();
 
-        let activation = update_if_installed(Product::SyncConfigs).unwrap();
+        let update = match update_if_installed(Product::SyncConfigs).unwrap() {
+            InstalledUpdate::Activation(update) => update,
+            #[cfg(target_os = "linux")]
+            InstalledUpdate::Failure(result) => panic!("unexpected failure: {result:?}"),
+        };
+        let activation = update.activation;
 
         assert_eq!(activation.outcome, "externally_managed");
         assert!(!activation.managed);
@@ -3986,6 +4197,15 @@ mod tests {
         .unwrap();
         let state = load_state(&paths).unwrap();
 
+        assert_eq!(
+            activation.evidence.before_version.as_deref(),
+            Some(legacy_version)
+        );
+        assert_eq!(
+            activation.evidence.candidate_version.as_deref(),
+            Some(native_version)
+        );
+        let activation = activation.activation;
         assert!(adoption_checked.get());
         assert!(activation.changed);
         assert_eq!(activation.version.as_deref(), Some(native_version));

@@ -18,8 +18,12 @@ fn main() {
         .open(root.join("calls.tsv"))
         .unwrap();
     writeln!(calls, "{}", arguments.join("\t")).unwrap();
+    if let Ok(payload) = std::fs::read_to_string(root.join("response.json")) {
+        println!("{payload}");
+        return;
+    }
     println!(
-        "{{\"schema\":\"dev-tools-operation-result-v2\",\"product\":\"{}\",\"operation\":\"update_apply\",\"outcome\":\"completed\",\"changed\":false,\"exit_code\":0}}",
-        arguments[2]
+        r#"{{"product":"{}","operation":"update_apply","outcome":"not_applicable","changed":false,"managed":false,"exit_code":0,"evidence":{{"engine_version":"1.0.0","running_executable":"/fixture/update-all","public_command":"/fixture/{}"}}}}"#,
+        arguments[2], arguments[2]
     );
 }

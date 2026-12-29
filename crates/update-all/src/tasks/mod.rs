@@ -1,3 +1,4 @@
+pub(crate) mod execution;
 mod npm;
 mod package_authority;
 pub(crate) mod recovery;
@@ -41,7 +42,7 @@ use crate::util::process::{
     run_capture_streaming_controlled_stdin_tty_capture_guarded, run_capture_streaming_foreground,
     run_capture_streaming_stdin_tty_capture, run_capture_streaming_stdin_tty_capture_guarded,
     terminate_process, terminate_process_group, which, CaptureGuard, CaptureGuardReason,
-    ProcessExitError, ProcessTimeoutError, StreamKind,
+    ProcessExitError, ProcessTimeoutError, StreamKind, StreamOptions,
 };
 use anyhow::{bail, Context, Result};
 use is_terminal::IsTerminal;
@@ -900,6 +901,7 @@ struct TaskSpec {
 
 #[derive(Default)]
 pub(crate) struct RuntimeControl {
+    product_discovery: crate::release::discovery::Run,
     cancel_all: AtomicBool,
     per_task_cancel: Mutex<BTreeSet<String>>,
     running_pids: Mutex<BTreeMap<String, RunningProcess>>,
@@ -1158,8 +1160,15 @@ impl SyncContext {
         let tx = self.event_tx.clone();
         let run_log = self.run_log.clone();
         let prompt_runtime = self.prompt_runtime.clone();
+        let observe_transactions = run_log
+            .as_ref()
+            .is_some_and(|log| log.executions.observes_transactions(task_id));
         let filter_progress_noise = self.filter_progress_noise;
+        let mirror_stderr = self.emit_plain && managed_product(task_id).is_some();
         Arc::new(move |kind, line| {
+            if mirror_stderr && matches!(kind, StreamKind::Stderr) {
+                crate::ua_errln!("{line}");
+            }
             let stream = match kind {
                 StreamKind::Stdout => LogStream::Stdout,
                 StreamKind::Stderr => LogStream::Stderr,
@@ -1174,6 +1183,9 @@ impl SyncContext {
                 line: strip_ansi(&line),
             };
             if let Some(log) = &run_log {
+                if observe_transactions {
+                    log.executions.line(&task_for_logs, &raw.line);
+                }
                 if let Err(err) = log.write_raw(&raw) {
                     log.emit_write_warning_once(&err);
                 }
@@ -1458,10 +1470,7 @@ impl SyncContext {
             let on_spawn: Arc<dyn Fn(u32) + Send + Sync> =
                 Arc::new(move |pid| runtime_for_spawn.register_spawn(&task_for_spawn, pid, true));
 
-            let runtime_for_exit = runtime.clone();
-            let task_for_exit = task_id.to_string();
-            let on_exit: Arc<dyn Fn() + Send + Sync> =
-                Arc::new(move || runtime_for_exit.clear_spawn(&task_for_exit));
+            let on_exit = self.exit_callback(runtime, task_id, &command.program);
 
             run_capture_streaming_controlled_allow_exit_codes(
                 &command.program,
@@ -1634,10 +1643,7 @@ impl SyncContext {
                         )
                     });
 
-                    let runtime_for_exit = runtime.clone();
-                    let task_for_exit = task.clone();
-                    let on_exit: Arc<dyn Fn() + Send + Sync> =
-                        Arc::new(move || runtime_for_exit.clear_spawn(&task_for_exit));
+                    let on_exit = self.exit_callback(runtime, task_id, program);
 
                     let mut stdin_rx = None;
                     if interactive && capture_enabled_for_run && !native_terminal {
@@ -1733,10 +1739,7 @@ impl SyncContext {
                     runtime_for_spawn.register_spawn(&task_for_spawn, pid, managed_process_group)
                 });
 
-                let runtime_for_exit = runtime.clone();
-                let task_for_exit = task.clone();
-                let on_exit: Arc<dyn Fn() + Send + Sync> =
-                    Arc::new(move || runtime_for_exit.clear_spawn(&task_for_exit));
+                let on_exit = self.exit_callback(runtime, task_id, program);
 
                 run_capture_streaming_controlled(
                     program,
@@ -1747,6 +1750,10 @@ impl SyncContext {
                     cancel_check,
                     on_spawn,
                     on_exit,
+                    StreamOptions {
+                        child_env: runtime.product_discovery.input(task_id, &args_for_run),
+                        stdout_only: managed_product(task_id).is_some(),
+                    },
                 )
             } else {
                 run_capture_streaming(
@@ -1755,6 +1762,10 @@ impl SyncContext {
                     Some(policy.timeout),
                     interactive,
                     cb,
+                    StreamOptions {
+                        child_env: None,
+                        stdout_only: managed_product(task_id).is_some(),
+                    },
                 )
             };
             if let Some(runtime) = &self.runtime_control {
@@ -1992,7 +2003,12 @@ pub fn run_async(ctx: AsyncContext) -> Result<()> {
         .run_log
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("task execution requires an authoritative run journal"))?;
-    let task_run_lock = acquire_task_run_lock(run_log_root(authoritative_log))?;
+    let lock_start = Instant::now();
+    let task_run_lock = acquire_task_run_lock(run_log_root(authoritative_log));
+    let _ = authoritative_log
+        .run_lock_ms
+        .set(lock_start.elapsed().as_millis() as u64);
+    let task_run_lock = task_run_lock?;
     let specs = build_task_specs(&ctx.flags, &ctx.host_os, &ctx.updater_config)
         .map_err(|error| crate::InvalidPlan(format!("{error:#}")))?;
     if specs.is_empty() && ctx.host_os == HostOs::Unknown {
@@ -2030,7 +2046,12 @@ pub fn run_async(ctx: AsyncContext) -> Result<()> {
         if ctx.fail_fast { 1 } else { 0 }
     );
 
-    let maintain_sudo_session = maybe_prepare_sudo_session_before_run(&ctx, &specs)?;
+    let approval_start = Instant::now();
+    let approval = maybe_prepare_sudo_session_before_run(&ctx, &specs);
+    let _ = authoritative_log
+        .startup_approval_ms
+        .set(approval_start.elapsed().as_millis() as u64);
+    let maintain_sudo_session = approval?;
     #[cfg(not(unix))]
     let _ = maintain_sudo_session;
 
@@ -2117,6 +2138,7 @@ pub fn run_async(ctx: AsyncContext) -> Result<()> {
     type AsyncHandle = (String, BTreeSet<String>, thread::JoinHandle<TaskResult>);
     let mut pending: BTreeMap<String, TaskSpec> =
         specs.into_iter().map(|s| (s.id.clone(), s)).collect();
+    let mut lock_waits = BTreeMap::<String, (Option<Instant>, Duration)>::new();
     let mut running: VecDeque<AsyncHandle> = VecDeque::new();
     let mut done: BTreeMap<String, TaskResult> = BTreeMap::new();
     let cancel_new = Arc::new(AtomicBool::new(false));
@@ -2437,6 +2459,11 @@ pub fn run_async(ctx: AsyncContext) -> Result<()> {
                 Some(runtime_control.clone()),
                 prompt_runtime.clone(),
             );
+            let wait = lock_waits
+                .remove(&task_id)
+                .map(|(_, elapsed)| elapsed)
+                .unwrap_or_default();
+            authoritative_log.executions.start(&spec, wait);
             let spawned_spec = spec.clone();
             let handle = thread::spawn(move || match execute_task(&task_ctx, &spawned_spec) {
                 Ok(task_result) => task_result,
@@ -2453,7 +2480,33 @@ pub fn run_async(ctx: AsyncContext) -> Result<()> {
             made_progress = true;
         }
 
+        for (id, spec) in &pending {
+            if !spec.resource_locks.is_empty()
+                && dependencies_ready(spec, &done)
+                && running
+                    .iter()
+                    .any(|(_, locks, _)| !spec.resource_locks.is_disjoint(locks))
+            {
+                lock_waits
+                    .entry(id.clone())
+                    .or_default()
+                    .0
+                    .get_or_insert_with(Instant::now);
+            }
+        }
         while let Some((finished_id, result)) = take_next_finished(&mut running) {
+            for (id, (since, elapsed)) in &mut lock_waits {
+                if let Some(spec) = pending.get(id) {
+                    if running
+                        .iter()
+                        .all(|(_, locks, _)| spec.resource_locks.is_disjoint(locks))
+                    {
+                        if let Some(start) = since.take() {
+                            *elapsed += start.elapsed();
+                        }
+                    }
+                }
+            }
             emit_task_report_logs_async(
                 &event_tx,
                 ctx.run_log.as_ref(),
@@ -3049,11 +3102,12 @@ fn start_sudo_keepalive() -> Result<(SudoKeepalive, mpsc::Receiver<String>)> {
                             *slot = Some(pid);
                         }
                     }),
-                    Arc::new(move || {
+                    Arc::new(move |_| {
                         if let Ok(mut slot) = active_pid_for_exit.lock() {
                             *slot = None;
                         }
                     }),
+                    StreamOptions::default(),
                 );
 
                 if stop_for_thread.load(Ordering::SeqCst) {
@@ -3944,16 +3998,20 @@ fn run_command_task(ctx: &SyncContext, spec: &TaskSpec, cmd: &CommandTask) -> Re
             ));
         };
         command = resolved;
-        if let Some(result) = command_privilege_admission(ctx, spec, &command)? {
+        if let Some(result) = ctx.approval(&spec.id, || {
+            command_privilege_admission(ctx, spec, &command)
+        })? {
             return Ok(result);
         }
     }
     if ctx.host_os == HostOs::Linux && spec.id == "builtin/yay" {
+        ctx.phase(&spec.id, "lock_check");
         ctx.check_command_admission(&spec.id)?;
         if let Some(blocked) = yay_lock_blocker(&spec.label) {
             return Ok(blocked);
         }
     }
+    ctx.phase(&spec.id, "preparation");
     let mut authority_outcome: Option<package_authority::PackageAuthorityOutcome> = None;
     let mut authority_errors = Vec::new();
     let uses_linux_pacman = ctx.host_os == HostOs::Linux
@@ -4057,7 +4115,9 @@ fn run_command_task_inner(
     }
 
     if ctx.updater_config.privilege_mode == PrivilegeMode::PromptTty {
-        if let Some(result) = command_privilege_admission(ctx, spec, &cmd)? {
+        if let Some(result) =
+            ctx.approval(&spec.id, || command_privilege_admission(ctx, spec, &cmd))?
+        {
             return Ok(result);
         }
     }
@@ -4070,6 +4130,7 @@ fn run_command_task_inner(
         policy.retry_backoff = Duration::ZERO;
     }
     if services::is_review(&cmd) {
+        ctx.phase(&spec.id, "primary");
         return services::run(ctx, spec, &cmd, &policy);
     }
     let execution_path = interactive_execution_path(ctx.host_os, &cmd);
@@ -4084,10 +4145,12 @@ fn run_command_task_inner(
         }
     }
 
+    ctx.phase(&spec.id, "pre_command");
     let pre_output = match run_command_pre_commands(ctx, spec, &cmd, &policy, runner_timed_out)? {
         PreCommandOutcome::Continue(output) => output,
         PreCommandOutcome::Stop(result) => return Ok(result),
     };
+    ctx.phase(&spec.id, "before_report");
     let before_report_output = append_command_report_outputs(
         ctx,
         &spec.id,
@@ -4118,6 +4181,7 @@ fn run_command_task_inner(
         );
     }
 
+    ctx.phase(&spec.id, "primary");
     let out = match run_command_execution(
         ctx,
         &spec.id,
@@ -4204,12 +4268,15 @@ fn run_command_task_inner(
                     LogStream::Meta,
                     "sudo session unavailable at command launch; refreshing sudo session and retrying once".to_string(),
                 );
-                if let Err(refresh_err) = refresh_sudo_session_after_launch_failure(ctx, spec) {
+                if let Err(refresh_err) = ctx.approval(&spec.id, || {
+                    refresh_sudo_session_after_launch_failure(ctx, spec)
+                }) {
                     let mut result =
                         TaskResult::failed(spec.label.clone(), refresh_err.to_string());
                     attach_unconfirmed_before_report(&mut result, &before_report_output);
                     return Ok(result);
                 }
+                ctx.phase(&spec.id, "retry");
                 match run_command_execution(
                     ctx,
                     &spec.id,
@@ -4355,6 +4422,7 @@ fn run_command_task_inner(
                             format_retry_delay(retry_delay)
                         ),
                     );
+                    ctx.phase(&spec.id, "retry");
                     ctx.wait_for_command_retry(&spec.id, retry_delay)?;
                     match ctx.run_command_with_policy(
                         &spec.id,
@@ -4412,6 +4480,7 @@ fn run_command_task_inner(
         crate::ua_out!("{out}");
     }
 
+    ctx.phase(&spec.id, "report");
     let primary_report_input = join_command_outputs(&pre_output, &out);
     let after_report_output = append_command_report_outputs(
         ctx,
@@ -4430,7 +4499,14 @@ fn run_command_task_inner(
     } else {
         &after_report_output.input
     };
-    let mut report_sections = build_command_report_sections(cmd.report_parser, report_input);
+    let mut report_sections = match (cmd.report_parser, managed_product(&spec.id)) {
+        (Some(BuiltinReportParser::OperationResult), Some(product)) => {
+            parse_managed_update_report(product, report_input, ctx.runtime_control.as_deref())
+                .into_iter()
+                .collect()
+        }
+        _ => build_command_report_sections(cmd.report_parser, report_input),
+    };
     let operation_result_status = report_sections
         .first()
         .and_then(|section| section.rows.first())
@@ -5228,6 +5304,7 @@ fn apply_yay_attempt_evidence(
                 }
                 if matches!(unconfirmed, UnconfirmedYayRows::Block) {
                     row.status = TaskReportStatus::Blocked;
+                    row.after = None;
                     row.note.get_or_insert_with(|| {
                         "listed before failed transaction; update not confirmed".to_string()
                     });
@@ -5237,27 +5314,55 @@ fn apply_yay_attempt_evidence(
     }
 }
 
-fn confirmed_pacman_transaction_packages(output: &str) -> BTreeSet<String> {
-    strip_ansi(output)
-        .replace('\r', "\n")
-        .lines()
-        .filter_map(parse_pacman_transaction_package_line)
-        .collect()
+// Pacman announces an action before applying it. A later post-transaction
+// boundary is evidence of completion even if Yay subsequently fails.
+enum PacmanEvent<'a> {
+    Start,
+    Action(&'a str),
+    PostTransaction,
 }
 
-fn parse_pacman_transaction_package_line(line: &str) -> Option<String> {
+fn pacman_event(line: &str) -> Option<PacmanEvent<'_>> {
     let trimmed = strip_log_timestamp_prefix(line.trim());
-    let actions = ["upgrading", "installing", "reinstalling", "downgrading"];
-    let rest = actions
-        .iter()
-        .find_map(|action| trimmed.strip_prefix(&format!("{action} ")))?;
-    let package = rest
-        .trim()
-        .trim_end_matches("...")
-        .split_whitespace()
-        .next()?
-        .trim();
-    looks_like_plain_package_name(package).then_some(package.to_string())
+    match trimmed {
+        ":: Processing package changes..." => Some(PacmanEvent::Start),
+        ":: Running post-transaction hooks..." => Some(PacmanEvent::PostTransaction),
+        _ => {
+            let (action, subject) = trimmed.split_once(' ')?;
+            if !matches!(
+                action,
+                "upgrading" | "installing" | "reinstalling" | "downgrading"
+            ) {
+                return None;
+            }
+            let package = subject.strip_suffix("...")?;
+            looks_like_plain_package_name(package).then_some(PacmanEvent::Action(package))
+        }
+    }
+}
+
+fn confirmed_pacman_transaction_packages(output: &str) -> BTreeSet<String> {
+    let mut confirmed = BTreeSet::new();
+    let mut pending = BTreeSet::new();
+    for line in strip_ansi(output).replace('\r', "\n").lines() {
+        if let Some((name, _, _)) = yay_proposal(line.trim()) {
+            let package = report_package_name(name);
+            confirmed.remove(&package);
+            pending.remove(&package);
+        }
+        let Some(event) = pacman_event(line) else {
+            continue;
+        };
+        match event {
+            PacmanEvent::Start => pending.clear(),
+            PacmanEvent::Action(package) => {
+                confirmed.remove(package);
+                pending.insert(package.to_owned());
+            }
+            PacmanEvent::PostTransaction => confirmed.append(&mut pending),
+        }
+    }
+    confirmed
 }
 
 fn parse_ignored_yay_upgrade_package_line(line: &str) -> Option<(&str, &str, &str)> {
@@ -7115,6 +7220,7 @@ fn try_recover_verified_repository_retirement(
         ),
     );
     let helper_bin_dir = Path::new(&cmd.program).parent();
+    ctx.phase(&spec.id, "recovery_retirement");
     let retry_output = match run_recovery_command(
         ctx,
         &spec.id,
@@ -7126,6 +7232,7 @@ fn try_recover_verified_repository_retirement(
         helper_bin_dir,
     ) {
         Ok(output) => output,
+        Err(error) if error.downcast_ref::<crate::Cancelled>().is_some() => return Err(error),
         Err(error) => {
             *runner_timed_out = process_timed_out(&error);
             let retry_output = process_exit_output(&error)
@@ -7369,6 +7476,7 @@ fn try_recover_yay_conflict_plan(
         ),
     );
 
+    ctx.phase(&spec.id, "recovery_resume");
     let resumed_output = run_recovery_command(
         ctx,
         &spec.id,
@@ -7414,6 +7522,9 @@ fn try_recover_yay_conflict_plan(
                 &join_command_outputs(original_output, &out),
             );
             Ok(Some(result))
+        }
+        Err(resume_err) if resume_err.downcast_ref::<crate::Cancelled>().is_some() => {
+            Err(resume_err)
         }
         Err(resume_err) => {
             *runner_timed_out = process_timed_out(&resume_err);
@@ -7608,6 +7719,7 @@ fn try_recover_yay_package_plan(
             }
         }
 
+        ctx.phase(&spec.id, "recovery_package");
         let retry_output = run_recovery_command(
             ctx,
             &spec.id,
@@ -7646,6 +7758,9 @@ fn try_recover_yay_package_plan(
                         }
                     }),
                 });
+            }
+            Err(retry_err) if retry_err.downcast_ref::<crate::Cancelled>().is_some() => {
+                return Err(retry_err)
             }
             Err(retry_err) => {
                 if process_timed_out(&retry_err) {
@@ -7730,6 +7845,7 @@ fn try_recover_yay_package_plan(
             ignored_target_list
         ),
     );
+    ctx.phase(&spec.id, "recovery_resume");
     let resumed_output = run_recovery_command(
         ctx,
         &spec.id,
@@ -7821,6 +7937,9 @@ fn try_recover_yay_package_plan(
                 rows: recovery_rows,
             });
             Ok(Some(result))
+        }
+        Err(resume_err) if resume_err.downcast_ref::<crate::Cancelled>().is_some() => {
+            Err(resume_err)
         }
         Err(resume_err) => {
             *runner_timed_out = process_timed_out(&resume_err);
@@ -10518,21 +10637,7 @@ fn next_ready_task(
         if !spec.resource_locks.is_disjoint(busy_resources) {
             continue;
         }
-        let mut deps_ready = true;
-        for dep in &spec.depends_on {
-            let dep_id = dependency_task_id(dep);
-            let Some(dep_result) = done.get(dep_id) else {
-                deps_ready = false;
-                break;
-            };
-            if !is_ordering_dependency(dep)
-                && !dependency_ready(spec.id.as_str(), dep_id, dep_result)
-            {
-                deps_ready = false;
-                break;
-            }
-        }
-        if deps_ready {
+        if dependencies_ready(spec, done) {
             // Use a free worker for other ready work before admitting a task
             // that can wait for consent. Keep the same lock and dependency gates.
             if matches!(&spec.kind, TaskKind::Command(cmd) if services::is_review(cmd)) {
@@ -10543,6 +10648,15 @@ fn next_ready_task(
         }
     }
     review.map(|(id, spec)| (id.clone(), spec.clone()))
+}
+
+fn dependencies_ready(spec: &TaskSpec, done: &BTreeMap<String, TaskResult>) -> bool {
+    spec.depends_on.iter().all(|dep| {
+        let dep_id = dependency_task_id(dep);
+        done.get(dep_id).is_some_and(|result| {
+            is_ordering_dependency(dep) || dependency_ready(&spec.id, dep_id, result)
+        })
+    })
 }
 
 fn dependency_ready(task_id: &str, dep_id: &str, dep_result: &TaskResult) -> bool {
@@ -10701,19 +10815,7 @@ fn bounded_task_report_sections(result: &TaskResult) -> Vec<TaskReportSection> {
 
 #[derive(Serialize)]
 struct TaskResultArtifact<'a> {
-    task_id: &'a str,
-    log_file: String,
-    label: &'a str,
-    status: TaskStatus,
-    completed_with_issues: bool,
-    detail: String,
-    details: Vec<String>,
-    advisories: Vec<TaskAdvisory>,
-    report_sections: Vec<TaskReportSection>,
-}
-
-#[derive(Serialize)]
-struct RunTaskArtifact<'a> {
+    execution: execution::Execution,
     task_id: &'a str,
     log_file: String,
     label: &'a str,
@@ -10737,6 +10839,7 @@ struct RunArtifact<'a> {
     ended_unix_ms: u64,
     artifact_updated_unix_ms: u64,
     tasks_elapsed_ms: u64,
+    report_ms: u64,
     ui_wait_ms: u64,
     exit_code: i32,
     completed_with_issues: bool,
@@ -10749,7 +10852,26 @@ struct RunArtifact<'a> {
     run_dir: String,
     selected_tasks: Vec<String>,
     runtime_advisories: Vec<TaskAdvisory>,
-    tasks: Vec<RunTaskArtifact<'a>>,
+    tasks: Vec<TaskResultArtifact<'a>>,
+}
+
+fn task_artifact<'a>(
+    run_log: &RunLogSink,
+    task_id: &'a str,
+    result: &'a TaskResult,
+) -> TaskResultArtifact<'a> {
+    TaskResultArtifact {
+        execution: run_log.executions.snapshot(task_id),
+        task_id,
+        log_file: format!("task-{}.log", task_file_stem(task_id)),
+        label: &result.label,
+        status: result.status,
+        completed_with_issues: result.has_issues() && result.status == TaskStatus::Completed,
+        detail: bounded_structured_text(&result.primary_detail()),
+        details: bounded_task_details(result),
+        advisories: bounded_task_advisories(result),
+        report_sections: bounded_task_report_sections(result),
+    }
 }
 
 fn write_task_result_artifact(
@@ -10760,17 +10882,7 @@ fn write_task_result_artifact(
     let Some(run_log) = run_log else {
         return;
     };
-    let payload = TaskResultArtifact {
-        task_id,
-        log_file: format!("task-{}.log", task_file_stem(task_id)),
-        label: &result.label,
-        status: result.status,
-        completed_with_issues: result.has_issues() && result.status == TaskStatus::Completed,
-        detail: bounded_structured_text(&result.primary_detail()),
-        details: bounded_task_details(result),
-        advisories: bounded_task_advisories(result),
-        report_sections: bounded_task_report_sections(result),
-    };
+    let payload = task_artifact(run_log, task_id, result);
     if let Err(err) =
         run_log.write_json_file(&format!("task-{}.json", task_file_stem(task_id)), &payload)
     {
@@ -10794,17 +10906,7 @@ fn write_run_artifact<'a>(
     };
     let tasks = summary
         .into_iter()
-        .map(|(task_id, result)| RunTaskArtifact {
-            task_id,
-            log_file: format!("task-{}.log", task_file_stem(task_id)),
-            label: &result.label,
-            status: result.status,
-            completed_with_issues: result.has_issues() && result.status == TaskStatus::Completed,
-            detail: bounded_structured_text(&result.primary_detail()),
-            details: bounded_task_details(result),
-            advisories: bounded_task_advisories(result),
-            report_sections: bounded_task_report_sections(result),
-        })
+        .map(|(task_id, result)| task_artifact(run_log, task_id, result))
         .collect::<Vec<_>>();
     let completed_with_issues = tasks.iter().any(|task| task.completed_with_issues);
     let failed_task_count = tasks
@@ -10852,6 +10954,7 @@ fn write_run_artifact<'a>(
         tasks_completed_unix_ms,
         ended_unix_ms: tasks_ended_unix_ms,
         artifact_updated_unix_ms,
+        report_ms: tasks_ended_unix_ms.saturating_sub(tasks_completed_unix_ms),
         tasks_elapsed_ms: tasks_completed_unix_ms.saturating_sub(started_unix_ms),
         ui_wait_ms: artifact_updated_unix_ms.saturating_sub(tasks_ended_unix_ms),
         exit_code,
@@ -11068,6 +11171,126 @@ fn deserialize_operation_change<'de, D: serde::Deserializer<'de>>(
     Option::<bool>::deserialize(deserializer)
 }
 
+fn managed_product(task_id: &str) -> Option<&str> {
+    task_id.strip_prefix("builtin/dev-tools-")
+}
+
+// Only successful managed callbacks can satisfy the selected mutation. The generic
+// parser also supports read-only operations and progress from third-party tools.
+fn parse_managed_update_report(
+    expected: &str,
+    output: &str,
+    runtime: Option<&RuntimeControl>,
+) -> Option<TaskReportSection> {
+    #[derive(Deserialize)]
+    struct ManagedObservation {
+        #[serde(flatten)]
+        result: ObservedOperationResult,
+        evidence: Option<crate::release::UpdateEvidence>,
+        discovery: Option<crate::release::discovery::Routes>,
+        path: Option<PathBuf>,
+    }
+    if output.len() > 16 * 1024 {
+        return None;
+    }
+    let observed: ManagedObservation = serde_json::from_str(output).ok()?;
+    let result = observed.result;
+    if result.product != expected
+        || !matches!(result.operation, Some(ObservedCommonOperation::UpdateApply))
+        || result.exit_code != Some(0)
+    {
+        return None;
+    }
+    if matches!(
+        result.outcome.as_str(),
+        "blocked"
+            | "deferred"
+            | "requires_setup"
+            | "unsupported"
+            | "interrupted"
+            | "unknown"
+            | "stale"
+            | "failed"
+    ) {
+        return operation_result_sections(result).into_iter().next();
+    }
+    // update-if-installed extends its activation document. A generic v2
+    // completion has no authenticated candidate or public-command evidence.
+    let evidence = observed.evidence?;
+    let managed = result.managed?;
+    if result.schema.is_some()
+        || result.installed_version.is_some()
+        || result.available_version.is_some()
+        || semver::Version::parse(&evidence.engine_version).is_err()
+        || !evidence.public_command.is_absolute()
+        || !evidence.running_executable.as_ref()?.is_absolute()
+        || evidence
+            .path_command
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+    {
+        return None;
+    }
+    let changed = result.changed?;
+    if managed {
+        let version = result.version.as_deref()?;
+        let checked = evidence.checked_at_unix?;
+        let age = (now_unix_ms() / 1000).checked_sub(checked)?;
+        if age > dev_tools_update::MAX_CACHE_AGE_SECONDS
+            || !semver::Version::parse(version).ok()?.pre.is_empty()
+            || evidence.candidate_version.as_deref() != Some(version)
+            || !observed.path.as_ref()?.is_absolute()
+            || result.outcome != if changed { "updated" } else { "no_op" }
+            || !changed && evidence.before_version.as_deref() != Some(version)
+            || evidence
+                .before_version
+                .as_ref()
+                .is_some_and(|v| semver::Version::parse(v).is_err())
+        {
+            return None;
+        }
+    } else if changed
+        || result.version.is_some()
+        || evidence.before_version.is_some()
+        || evidence.candidate_version.is_some()
+        || evidence.checked_at_unix.is_some()
+        || !matches!(
+            (result.outcome.as_str(), observed.path.as_ref()),
+            ("not_applicable", None) | ("externally_managed", Some(_)) | ("external", Some(_))
+        )
+    {
+        return None;
+    }
+    let mut section = operation_result_sections(result).into_iter().next()?;
+    let row = section.rows.first_mut()?;
+    row.before = evidence.before_version;
+    let note = row.note.get_or_insert_default();
+    if let (Some(candidate), Some(checked)) = (evidence.candidate_version, evidence.checked_at_unix)
+    {
+        note.push_str(&format!(
+            "; authenticated candidate {candidate} checked at {checked} Unix"
+        ));
+    }
+    let visible = evidence
+        .path_command
+        .as_deref()
+        .map_or_else(|| "absent".into(), |p| p.display().to_string());
+    note.push_str(&format!(
+        "; updater {} at {}; public command {}; PATH {}",
+        evidence.engine_version,
+        evidence.running_executable?.display(),
+        evidence.public_command.display(),
+        visible
+    ));
+    if note.chars().any(char::is_control) {
+        return None;
+    }
+    if let (true, Some(runtime), Some(discovery)) = (managed, runtime, observed.discovery) {
+        runtime.product_discovery.remember(discovery);
+    }
+    Some(section)
+}
+
 fn parse_operation_result_report(output: &str) -> Vec<TaskReportSection> {
     if output.len() > 16 * 1024 {
         return Vec::new();
@@ -11097,6 +11320,10 @@ fn parse_operation_result_report(output: &str) -> Vec<TaskReportSection> {
         };
         trailing = rest.trim_start();
     }
+    operation_result_sections(observation)
+}
+
+fn operation_result_sections(observation: ObservedOperationResult) -> Vec<TaskReportSection> {
     let installed = match observation.schema.as_deref() {
         Some("dev-tools-operation-result-v2")
             if observation.operation.is_some()
@@ -12034,6 +12261,20 @@ fn normalize_version_line_version(input: &str) -> Option<String> {
     looks_like_package_version(version).then_some(version.to_string())
 }
 
+fn yay_proposal(line: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = line.split_whitespace();
+    parts.next()?.parse::<usize>().ok()?;
+    let name = parts.next()?;
+    let before = parts.next()?;
+    let arrow = parts.next()?;
+    let after = parts.next()?;
+    (arrow == "->"
+        && looks_like_yay_package_name(name)
+        && looks_like_package_version(before)
+        && looks_like_package_version(after))
+    .then_some((name, before, after))
+}
+
 fn parse_yay_report(output: &str) -> Vec<TaskReportSection> {
     let mut rows = Vec::new();
     let mut row_index = BTreeMap::new();
@@ -12046,31 +12287,15 @@ fn parse_yay_report(output: &str) -> Vec<TaskReportSection> {
         {
             saw_noop = true;
         }
-        if !trimmed.contains("->") {
+        let Some((name, before, after)) = yay_proposal(trimmed) else {
             continue;
-        }
-        let parts = trimmed.split_whitespace().collect::<Vec<_>>();
-        if parts.len() < 5 {
-            continue;
-        }
-        if parts[0].parse::<usize>().is_err() {
-            continue;
-        }
-        if parts[3] != "->" {
-            continue;
-        }
-        if !looks_like_yay_package_name(parts[1]) {
-            continue;
-        }
-        if !looks_like_package_version(parts[2]) || !looks_like_package_version(parts[4]) {
-            continue;
-        }
-        let name = parts[1].to_string();
+        };
+        let name = name.to_owned();
         let row = TaskReportRow {
             name: name.clone(),
             status: TaskReportStatus::Updated,
-            before: Some(parts[2].to_string()),
-            after: Some(parts[4].to_string()),
+            before: Some(before.to_string()),
+            after: Some(after.to_string()),
             note: None,
         };
         if let Some(idx) = row_index.get(&name).copied() {

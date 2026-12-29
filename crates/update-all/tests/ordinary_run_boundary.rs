@@ -421,3 +421,96 @@ fn prebuilt_recorder_rejects_invalid_identity_without_execution() {
         "recorder override must be a regular, non-symlink executable"
     );
 }
+
+#[test]
+fn managed_callback_requires_the_selected_mutation_and_fresh_evidence() {
+    let valid = json!({
+        "product": "dev-cache", "operation": "update_apply", "exit_code": 0,
+        "managed": true, "outcome": "no_op", "changed": false,
+        "version": "1.2.3", "path": "/managed/1.2.3/dev-cache",
+        "evidence": {
+            "engine_version": "1.0.0", "running_executable": "/managed/update-all",
+            "public_command": "/public/dev-cache", "path_command": "/other/dev-cache",
+            "candidate_version": "1.2.3", "before_version": "1.2.3",
+            "checked_at_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        }
+    });
+    let check = |body: String, pass: bool| {
+        let fixture = Fixture::new("managed-callback-", false, "", true);
+        fs::write(fixture.root.join("response.json"), &body).unwrap();
+        let output = fixture.run(&["--only", RELEASE_TASKS[0]]);
+        if pass {
+            let report = fixture.assert_run(&output, 0, &RELEASE_TASKS[..1]);
+            let row = &report["tasks"][0]["report_sections"][0]["rows"][0];
+            assert_eq!(row["status"], "passed");
+            assert_eq!(row["before"], "1.2.3");
+            assert_eq!(row["after"], "1.2.3");
+            assert!(row["note"].as_str().unwrap().contains("/other/dev-cache"));
+        } else {
+            assert_eq!(output.status.code(), Some(1), "{body}: {output:?}");
+        }
+    };
+    check(valid.to_string(), true);
+    for (key, value) in [
+        ("/product", json!("update-all")),
+        ("/operation", json!("update_status")),
+        ("/operation", json!("update_check")),
+        ("/operation", json!("doctor")),
+        ("/changed", json!(true)),
+        ("/exit_code", json!(2)),
+        ("/evidence/candidate_version", json!("1.2.4")),
+        ("/evidence/before_version", Value::Null),
+        ("/evidence/checked_at_unix", json!(1)),
+        ("/evidence", Value::Null),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(key).unwrap() = value;
+        check(invalid.to_string(), false);
+    }
+    check(format!("{valid}\n{valid}"), false);
+    check(format!("{valid}\n{{"), false);
+}
+
+#[test]
+fn real_managed_callbacks_observe_absence_external_ownership_and_shadowing() {
+    let fixture = Fixture::new("managed-ownership-", false, "", false);
+    let binary = Path::new(env!("CARGO_BIN_EXE_update-all"));
+    std::os::unix::fs::symlink(binary, fixture.root.join("bin/update-all")).unwrap();
+    let visible = fixture.root.join("bin/dev-cache");
+    fs::write(&visible, "shadow").unwrap();
+    fs::set_permissions(&visible, fs::Permissions::from_mode(0o700)).unwrap();
+    let public = fixture.root.join("home/.local/bin");
+    fs::create_dir_all(&public).unwrap();
+    fs::write(public.join("dev-cache"), "external").unwrap();
+    let output = fixture.run(&[
+        "--only",
+        &RELEASE_TASKS.join(","),
+        "--exclude",
+        RELEASE_TASKS[1],
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let run = fs::read_dir(fixture.root.join("state/update-all/runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("run.json"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let report: Value = serde_json::from_slice(&fs::read(run).unwrap()).unwrap();
+    let tasks = report["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3);
+    for task in tasks {
+        let row = &task["report_sections"][0]["rows"][0];
+        assert_eq!(row["status"], "skipped");
+        let note = row["note"].as_str().unwrap();
+        if row["name"] == "dev-cache" {
+            assert!(
+                note.contains("externally managed") && note.contains(visible.to_str().unwrap()),
+                "{note}"
+            );
+        } else {
+            assert!(note.contains("not applicable"), "{note}");
+        }
+    }
+    assert_eq!(fs::read(public.join("dev-cache")).unwrap(), b"external");
+    assert_eq!(fs::read(visible).unwrap(), b"shadow");
+    assert_eq!(fs::read_dir(public).unwrap().count(), 1);
+}

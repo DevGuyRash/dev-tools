@@ -2,6 +2,7 @@
 
 - **Update All service review** (#222, #233, ADR 0054) on `fix/service-selection-222` awaits installed signed Linux acceptance with simulated providers and an isolated terminal.
 
+- **Managed updates** (#220, #221 and #240) on `fix/update-outcomes-220` have signed Linux fixture coverage for activation, repeat, rollback and release discovery. Published-release acceptance remains separate.
 - **Port Guard** (ADR 0151) is on `main` as source only. Its first release waits for the owner to start it. It needs the common `update` commands, the release registry entry, and acceptance with real Tailscale, Docker and UFW installations. No branch is open for these.
 - **Update All local planner**, branch `perf/update-all-local-plan` (ADR 0052): additive process-free selection, not a fast ordinary run. Pending fresh review, provider-owned evidence classification and comparative native process-to-settled-report / dashboard-to-dismiss acceptance.
 - Update All generic lock diagnostics, PR #116: source and controlled Linux CLI validation pass. One socket fixture remains blocked by the cloud sandbox and fails identically on baseline. Release and desktop installation remain pending; no installed product changed.

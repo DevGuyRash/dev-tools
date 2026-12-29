@@ -4,8 +4,8 @@
 //! change to the repository, its hosts or its list format is made once.
 
 use super::{
-    select_stable_release_assets_with_fallback, ArtifactUrlPolicy, HttpsPolicy,
-    SelectedReleaseAssets, RELEASE_INDEX_LIMIT,
+    parse_release_candidates, select_release_candidates, ArtifactUrlPolicy, HttpsPolicy,
+    ReleaseCandidate, SelectedReleaseAssets, RELEASE_INDEX_LIMIT,
 };
 use anyhow::{bail, Context, Result};
 use std::time::Duration;
@@ -58,13 +58,41 @@ pub fn latest_product_release(
     list_url: Option<&str>,
     fetch_page: impl FnMut(&str, u64) -> Result<Vec<u8>>,
 ) -> Result<SelectedReleaseAssets> {
-    select_stable_release_assets_with_fallback(
-        &read_release_list(list_url.unwrap_or(LIST_URL), fetch_page)?,
-        product,
-        "dev-tools-root.json",
-        &format!("{product}-stable.json"),
-        Some(PRODUCT_DOWNLOAD_BASE),
-    )
+    ProductReleaseIndex::fetch(list_url, fetch_page)?.latest(product)
+}
+
+/// One bounded, fetched release listing for a discovery attempt.
+///
+/// This is routing data, not authenticated release metadata, not a cache
+/// across runs, and not authority to activate any product. Keep the verified
+/// per-product metadata and ledger checks at their existing owners.
+pub struct ProductReleaseIndex {
+    releases: Vec<ReleaseCandidate>,
+}
+
+impl ProductReleaseIndex {
+    /// Fetch all required pages once under the normal size and count bounds.
+    pub fn fetch(
+        list_url: Option<&str>,
+        fetch_page: impl FnMut(&str, u64) -> Result<Vec<u8>>,
+    ) -> Result<Self> {
+        let releases = read_release_list(list_url.unwrap_or(LIST_URL), fetch_page)?;
+        Ok(Self {
+            releases: parse_release_candidates(&releases)?,
+        })
+    }
+
+    /// Independently route one product without repeating list I/O. A missing
+    /// or ambiguous product is a selection error for this call alone.
+    pub fn latest(&self, product: &str) -> Result<SelectedReleaseAssets> {
+        select_release_candidates(
+            &self.releases,
+            product,
+            "dev-tools-root.json",
+            &format!("{product}-stable.json"),
+            Some(PRODUCT_DOWNLOAD_BASE),
+        )
+    }
 }
 
 /// Join every page into one list. The first request uses `list_url` unchanged,

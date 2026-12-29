@@ -427,8 +427,15 @@ where
         true,
         None,
         None,
+        &StreamOptions::default(),
     )
     .map(|output| output.stdout)
+}
+
+#[derive(Default)]
+pub struct StreamOptions<'a> {
+    pub child_env: Option<(&'a str, String)>,
+    pub stdout_only: bool,
 }
 
 pub fn run_capture_streaming<I, S>(
@@ -437,12 +444,13 @@ pub fn run_capture_streaming<I, S>(
     timeout: Option<Duration>,
     stdin_inherit: bool,
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
+    options: StreamOptions<'_>,
 ) -> Result<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_capture_with_options(
+    run_capture_output_with_options(
         program,
         args,
         timeout,
@@ -456,7 +464,9 @@ where
         true,
         None,
         None,
+        &options,
     )
+    .map(|output| output.report(options.stdout_only))
 }
 
 #[allow(clippy::too_many_arguments)] // Reason: command execution contract is explicit and shared.
@@ -468,13 +478,14 @@ pub fn run_capture_streaming_controlled<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
+    options: StreamOptions<'_>,
 ) -> Result<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run_capture_with_options(
+    run_capture_output_with_options(
         program,
         args,
         timeout,
@@ -488,7 +499,9 @@ where
         true,
         None,
         None,
+        &options,
     )
+    .map(|output| output.report(options.stdout_only))
 }
 
 #[allow(clippy::too_many_arguments)] // Reason: mirrors controlled streaming while allowing report probes to accept data exit codes.
@@ -500,7 +513,7 @@ pub fn run_capture_streaming_controlled_allow_exit_codes<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
 ) -> Result<String>
 where
     I: IntoIterator<Item = S>,
@@ -530,7 +543,7 @@ pub fn run_capture_streaming_controlled_foreground<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
 ) -> Result<String>
 where
     I: IntoIterator<Item = S>,
@@ -560,7 +573,7 @@ pub fn run_capture_streaming_controlled_stdin_tty_capture<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
 ) -> Result<String>
 where
     I: IntoIterator<Item = S>,
@@ -593,7 +606,7 @@ pub fn run_capture_streaming_controlled_stdin_tty_capture_guarded<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
     guard: CaptureGuard,
 ) -> Result<String>
 where
@@ -737,7 +750,7 @@ pub fn run_capture_streaming_controlled_stdin_pipe_capture_guarded<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
     guard: CaptureGuard,
     stdin_rx: mpsc::Receiver<String>,
 ) -> Result<String>
@@ -771,7 +784,7 @@ pub fn run_capture_streaming_controlled_stdin_pty_capture_guarded<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
     guard: CaptureGuard,
     stdin_rx: mpsc::Receiver<String>,
 ) -> Result<String>
@@ -802,7 +815,7 @@ pub fn run_capture_streaming_controlled_stdin_pty_capture_guarded<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
     guard: CaptureGuard,
     stdin_rx: mpsc::Receiver<String>,
 ) -> Result<String>
@@ -839,7 +852,7 @@ fn run_capture_with_options<I, S>(
     line_cb: Option<std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>>,
     cancel_check: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     on_spawn: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
-    on_exit: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    on_exit: Option<ExitCallback>,
     managed_process_group: bool,
     capture_guard: Option<CaptureGuard>,
     stdin_rx: Option<mpsc::Receiver<String>>,
@@ -862,6 +875,7 @@ where
         managed_process_group,
         capture_guard,
         stdin_rx,
+        &StreamOptions::default(),
     )
     .map(CapturedOutput::combined)
 }
@@ -908,10 +922,18 @@ impl CapturedOutput {
         output
     }
 
-    fn failure_output(self) -> (Option<String>, Option<String>) {
+    fn report(self, stdout_only: bool) -> String {
+        if stdout_only {
+            self.stdout
+        } else {
+            self.combined()
+        }
+    }
+
+    fn failure_output(self, stdout_only: bool) -> (Option<String>, Option<String>) {
         let stderr = (!self.stderr.trim().is_empty()).then(|| self.stderr.trim().to_string());
-        let combined = self.combined();
-        let output = (!combined.trim().is_empty()).then(|| combined.trim().to_string());
+        let report = self.report(stdout_only);
+        let output = (!report.trim().is_empty()).then(|| report.trim().to_string());
         (output, stderr)
     }
 }
@@ -926,10 +948,11 @@ fn run_capture_output_with_options<I, S>(
     line_cb: Option<std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>>,
     cancel_check: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     on_spawn: Option<std::sync::Arc<dyn Fn(u32) + Send + Sync>>,
-    on_exit: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    on_exit: Option<ExitCallback>,
     managed_process_group: bool,
     capture_guard: Option<CaptureGuard>,
     stdin_rx: Option<mpsc::Receiver<String>>,
+    options: &StreamOptions<'_>,
 ) -> Result<CapturedOutput>
 where
     I: IntoIterator<Item = S>,
@@ -942,6 +965,9 @@ where
         .collect::<Vec<OsString>>();
     let mut cmd = command_for_executable(&resolved_program);
     cmd.args(&args);
+    if let Some((key, value)) = &options.child_env {
+        cmd.env(key, value);
+    }
     #[cfg(target_os = "linux")]
     let mut terminal = if stdin_inherit && stdin_rx.is_none() {
         dev_tools_command::ForegroundTerminal::open()?
@@ -1041,7 +1067,7 @@ where
     if let Some(cb) = &on_spawn {
         cb(child.id());
     }
-    let _exit_guard = OnExitGuard(on_exit);
+    let mut exit_guard = OnExitGuard(on_exit, None);
     let guard_state = capture_guard.map(CaptureGuardState::new).map(Arc::new);
 
     // Drain child pipes concurrently to avoid deadlocks when output fills OS pipe buffers.
@@ -1076,6 +1102,7 @@ where
     );
     // A direct child can exit while descendants still own the pipes. Keep
     // termination available through the last reader and pending input writer.
+    exit_guard.1 = status.as_ref().ok().copied();
     stdin_writer_stop.store(true, Ordering::SeqCst);
     #[cfg(windows)]
     let terminate = || drop(job);
@@ -1083,7 +1110,7 @@ where
     let mut terminate = || terminate_child(&mut child, managed_process_group);
     if status.is_err() {
         terminate();
-        let _ = child.wait();
+        exit_guard.1 = child.wait().ok();
     } else if wait_for_pipe_readers(
         terminate,
         [&stdout_reader, &stderr_reader],
@@ -1112,7 +1139,7 @@ where
         Ok(status) => status,
         Err(WaitOutcome::Cancelled) => return Err(anyhow!(Cancelled)),
         Err(WaitOutcome::TimedOut) => {
-            let (output, stderr) = output.failure_output();
+            let (output, stderr) = output.failure_output(options.stdout_only);
             return Err(anyhow!(ProcessTimeoutError {
                 program: program.to_string(),
                 timeout,
@@ -1160,7 +1187,7 @@ where
             .code()
             .map(|v| v.to_string())
             .unwrap_or_else(|| "terminated-by-signal".to_string());
-        let (output, stderr) = output.failure_output();
+        let (output, stderr) = output.failure_output(options.stdout_only);
         Err(anyhow!(ProcessExitError {
             program: program.to_string(),
             code,
@@ -1180,7 +1207,7 @@ fn run_capture_with_pty_options<I, S>(
     line_cb: std::sync::Arc<dyn Fn(StreamKind, String) + Send + Sync>,
     cancel_check: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     on_spawn: std::sync::Arc<dyn Fn(u32) + Send + Sync>,
-    on_exit: std::sync::Arc<dyn Fn() + Send + Sync>,
+    on_exit: ExitCallback,
     guard: CaptureGuard,
     stdin_rx: mpsc::Receiver<String>,
     managed_process_group: bool,
@@ -1224,7 +1251,7 @@ where
         .spawn()
         .with_context(|| format!("spawn {}", resolved_program.display()))?;
     on_spawn(child.id());
-    let _exit_guard = OnExitGuard(Some(on_exit));
+    let mut exit_guard = OnExitGuard(Some(on_exit), None);
 
     let guard_state = Arc::new(CaptureGuardState::new(guard));
     let reader_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1265,10 +1292,11 @@ where
         Some(cancel_check.clone()),
         Some(guard_state.clone()),
     );
+    exit_guard.1 = status.as_ref().ok().copied();
     stdin_writer_stop.store(true, Ordering::SeqCst);
     if status.is_err() {
         terminate_child(&mut child, managed_process_group);
-        let _ = child.wait();
+        exit_guard.1 = child.wait().ok();
     }
     reader_stop.store(true, Ordering::SeqCst);
 
@@ -1885,12 +1913,14 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-struct OnExitGuard(Option<std::sync::Arc<dyn Fn() + Send + Sync>>);
+pub type ExitCallback = Arc<dyn Fn(Option<std::process::ExitStatus>) + Send + Sync>;
+
+struct OnExitGuard(Option<ExitCallback>, Option<std::process::ExitStatus>);
 
 impl Drop for OnExitGuard {
     fn drop(&mut self) {
         if let Some(cb) = &self.0 {
-            cb();
+            cb(self.1);
         }
     }
 }

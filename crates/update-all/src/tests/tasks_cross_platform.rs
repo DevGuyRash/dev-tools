@@ -4487,6 +4487,7 @@ fn failed_yay_report_keeps_confirmed_transactions_updated() {
         "1  extra/firefox  150.0-1 -> 151.0-1\n\
          2  aur/gibo-bin  3.0.16-2 -> 3.0.22-1\n\
          upgrading firefox...\n\
+         :: Running post-transaction hooks...\n\
          ==> ERROR: One or more files did not pass the validity check!\n\
           -> error downloading sources: /home/me/.cache/yay/gibo-bin\n\
           -> error making: gibo-bin-exit status 1\n",

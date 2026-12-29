@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[path = "../windows_resources.rs"]
 mod windows_resources;
 
-fn main() {
-    windows_resources::embed();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    windows_resources::embed()?;
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
     let workspace_root = workspace_root(&manifest_dir).unwrap_or_else(|| manifest_dir.clone());
 
@@ -65,6 +65,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DEV_TOOLS_GIT_DIRTY");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     println!("cargo:rerun-if-env-changed=DEV_TOOLS_TRUST_ROOT_PUBLIC_KEY");
+    Ok(())
 }
 
 fn set_env(name: &str, value: &str) {

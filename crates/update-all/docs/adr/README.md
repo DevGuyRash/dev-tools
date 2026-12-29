@@ -65,6 +65,7 @@ scheduling, package-manager reconciliation, or run artifacts.
 | [0052](0052-local-selection-preview.md) | Observational local task preview | proposed | pending |
 | [0053](0053-manual-service-restart-policy.md) | Manual service restart policy | proposed | pending |
 | [0054](0054-bounded-service-review.md) | Bounded service restart review | proposed | pending |
+| [0055](0055-managed-update-observations.md) | Managed update observations | proposed | pending |
 
 `proposed` plus `verification: pending` means code and automated gates exist,
 but the record's runtime acceptance has not passed. `accepted` requires

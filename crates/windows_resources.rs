@@ -1,34 +1,40 @@
 use std::{env, fs, path::PathBuf};
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 const ENGLISH_US: u16 = 0x0409;
 const UNICODE: u16 = 1200;
 
-pub(crate) fn embed() {
+pub(crate) fn embed() -> Result<()> {
     println!("cargo:rerun-if-changed=../windows_resources.rs");
     if env::var("TARGET").as_deref() != Ok("x86_64-pc-windows-msvc") {
-        return;
+        return Ok(());
     }
-    let name = env::var("CARGO_PKG_NAME").expect("Cargo supplies the package name");
-    let version = env::var("CARGO_PKG_VERSION").expect("Cargo supplies the package version");
-    let version_number = [
-        env::var("CARGO_PKG_VERSION_MAJOR"),
-        env::var("CARGO_PKG_VERSION_MINOR"),
-        env::var("CARGO_PKG_VERSION_PATCH"),
-    ]
-    .map(|part| {
-        part.expect("Cargo supplies the version component")
+    let field = |key| env::var(key).map_err(|error| format!("{key}: {error}"));
+    let component = |key| {
+        field(key)?
             .parse::<u16>()
-            .expect("Windows version components must fit in 16 bits")
-    });
-    let path =
-        PathBuf::from(env::var_os("OUT_DIR").expect("Cargo supplies OUT_DIR")).join("windows.res");
-    fs::write(&path, resources(&name, &version, version_number))
-        .expect("write Windows resources in OUT_DIR");
+            .map_err(|error| format!("{key}: {error}"))
+    };
+    let name = field("CARGO_PKG_NAME")?;
+    let version = field("CARGO_PKG_VERSION")?;
+    let version_number = [
+        component("CARGO_PKG_VERSION_MAJOR")?,
+        component("CARGO_PKG_VERSION_MINOR")?,
+        component("CARGO_PKG_VERSION_PATCH")?,
+    ];
+    let path = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?).join("windows.res");
+    fs::write(&path, resources(&name, &version, version_number)?)?;
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     println!("cargo:rustc-link-arg-bins={}", path.display());
+    Ok(())
 }
 
-pub(crate) fn resources(name: &str, version: &str, [major, minor, patch]: [u16; 3]) -> Vec<u8> {
+pub(crate) fn resources(
+    name: &str,
+    version: &str,
+    [major, minor, patch]: [u16; 3],
+) -> Result<Vec<u8>> {
     let manifest = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -63,24 +69,29 @@ pub(crate) fn resources(name: &str, version: &str, [major, minor, patch]: [u16; 
                     ("ProductVersion", version),
                 ] {
                     let length = u16::try_from(value.encode_utf16().count() + 1)
-                        .expect("version string length must fit in 16 bits");
-                    version_block(data, key, length, 1, |data| utf16z(data, value));
+                        .map_err(|_| "version string length must fit in 16 bits")?;
+                    version_block(data, key, length, 1, |data| {
+                        utf16z(data, value);
+                        Ok(())
+                    })?;
                 }
-            });
-        });
+                Ok(())
+            })
+        })?;
         version_block(data, "VarFileInfo", 0, 1, |data| {
             version_block(data, "Translation", 4, 0, |data| {
                 data.extend(ENGLISH_US.to_le_bytes());
                 data.extend(UNICODE.to_le_bytes());
-            });
-        });
-    });
+                Ok(())
+            })
+        })
+    })?;
 
     let mut result = Vec::new();
-    resource(&mut result, 0, 0, 0, 0, &[]);
-    resource(&mut result, 16, 1, 0x30, ENGLISH_US, &version_info);
-    resource(&mut result, 24, 1, 0x30, ENGLISH_US, manifest.as_bytes());
-    result
+    resource(&mut result, 0, 0, 0, 0, &[])?;
+    resource(&mut result, 16, 1, 0x30, ENGLISH_US, &version_info)?;
+    resource(&mut result, 24, 1, 0x30, ENGLISH_US, manifest.as_bytes())?;
+    Ok(result)
 }
 
 fn version_block(
@@ -88,8 +99,8 @@ fn version_block(
     key: &str,
     value_length: u16,
     kind: u16,
-    body: impl FnOnce(&mut Vec<u8>),
-) {
+    body: impl FnOnce(&mut Vec<u8>) -> Result<()>,
+) -> Result<()> {
     align(data);
     let start = data.len();
     data.extend([0, 0]);
@@ -97,14 +108,22 @@ fn version_block(
     data.extend(kind.to_le_bytes());
     utf16z(data, key);
     align(data);
-    body(data);
-    let length =
-        u16::try_from(data.len() - start).expect("version block length must fit in 16 bits");
+    body(data)?;
+    let length = u16::try_from(data.len() - start)
+        .map_err(|_| "version block length must fit in 16 bits")?;
     data[start..start + 2].copy_from_slice(&length.to_le_bytes());
+    Ok(())
 }
 
-fn resource(data: &mut Vec<u8>, kind: u16, id: u16, flags: u16, language: u16, body: &[u8]) {
-    let length = u32::try_from(body.len()).expect("resource length must fit in 32 bits");
+fn resource(
+    data: &mut Vec<u8>,
+    kind: u16,
+    id: u16,
+    flags: u16,
+    language: u16,
+    body: &[u8],
+) -> Result<()> {
+    let length = u32::try_from(body.len()).map_err(|_| "resource length must fit in 32 bits")?;
     data.extend(length.to_le_bytes());
     data.extend(32_u32.to_le_bytes());
     for word in [0xffff, kind, 0xffff, id, 0, 0, flags, language] {
@@ -113,6 +132,7 @@ fn resource(data: &mut Vec<u8>, kind: u16, id: u16, flags: u16, language: u16, b
     data.extend([0; 8]);
     data.extend(body);
     align(data);
+    Ok(())
 }
 
 fn utf16z(data: &mut Vec<u8>, value: &str) {
