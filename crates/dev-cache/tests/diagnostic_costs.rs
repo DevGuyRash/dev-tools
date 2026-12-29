@@ -704,3 +704,42 @@ fn report_has_consistent_categories_one_document_and_stderr_progress() {
     assert_eq!(report["bytes"], 30);
     assert!(String::from_utf8_lossy(&output.stderr).contains("scanning cache sizes"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn whole_domain_previews_fail_fast_while_a_scan_is_active() {
+    use fs2::FileExt;
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = RootHandle::initialize(&temp.path().join("cache-root")).unwrap();
+    let other = RootHandle::initialize(&temp.path().join("second-root")).unwrap();
+    let run = |root, name| {
+        let mut cmd = command(temp.path(), root);
+        cmd.arg(name);
+        assert_cmd::Command::from_std(cmd)
+            .timeout(Duration::from_secs(5))
+            .assert()
+    };
+    let held = fs::File::open(&root.platform_root).unwrap();
+    held.try_lock_exclusive().unwrap();
+    for name in ["report", "gc"] {
+        let result = run(&root, name).code(12);
+        let output = result.get_output();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            serde_json::json!({"complete":false, "error_kind":"scan-busy"})
+        );
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("scan is busy"), "{message}");
+        assert!(!message.contains("entries"), "{message}");
+        run(&other, name).success();
+    }
+    run(&root, "status").success();
+    // The scan guard is independent of both read and write root custody.
+    drop(dev_cache::lease::RootLease::exclusive(&root).unwrap());
+    drop(held);
+    for name in ["report", "gc"] {
+        run(&root, name).success();
+    }
+}

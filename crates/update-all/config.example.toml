@@ -80,6 +80,12 @@ timeout_secs = 3600
 retries = 0
 retry_backoff_secs = 0
 
+# Time to select service restarts, capped at 300 seconds. No automatic retry.
+[tasks.service_review]
+timeout_secs = 120
+retries = 0
+retry_backoff_secs = 0
+
 [tasks.aur_update]
 timeout_secs = 10800
 retries = 0
