@@ -1294,7 +1294,8 @@ fn parse_custom_task(id: &str, raw: FileUpdaterTaskConfig) -> Result<UpdaterTask
         policy_key: raw
             .policy_key
             .unwrap_or_else(|| "system_update".to_string()),
-        category: raw.category.unwrap_or_else(|| "custom".to_string()),
+        category: crate::category::canonical(raw.category.as_deref().unwrap_or("custom"))
+            .to_owned(),
         report_parser,
         plain_header: raw.plain_header,
         plain_start: raw.plain_start,
@@ -1570,54 +1571,52 @@ fn validate_custom_task_references(
 
     let builtins = builtin_catalog()?;
     let mut known_ids = BTreeSet::new();
-    let mut known_selectors = BTreeSet::new();
+    let mut known_categories = BTreeSet::new();
 
     for task in builtins {
-        known_ids.insert(task.id.clone());
-        known_selectors.insert(task.id);
-        known_selectors.insert(task.category);
+        known_ids.insert(task.id);
+        known_categories.insert(task.category);
     }
     for task in custom_tasks.values() {
         known_ids.insert(task.id.clone());
-        known_selectors.insert(task.id.clone());
-        known_selectors.insert(task.category.clone());
+        known_categories.insert(task.category.clone());
     }
 
     for task in custom_tasks.values() {
         validate_custom_selector_references(
             &task.id,
             "depends_on",
-            "task selector",
             &task.depends_on,
-            &known_selectors,
+            &known_ids,
+            Some(&known_categories),
         )?;
         validate_custom_selector_references(
             &task.id,
             "after",
-            "task selector",
             &task.after,
-            &known_selectors,
+            &known_ids,
+            Some(&known_categories),
         )?;
         validate_custom_selector_references(
             &task.id,
             "requires_selected_any",
-            "task selector",
             &task.requires_selected_any,
-            &known_selectors,
+            &known_ids,
+            Some(&known_categories),
         )?;
         validate_custom_selector_references(
             &task.id,
             "depends_on_selected_exclude",
-            "task id",
             &task.depends_on_selected_exclude,
             &known_ids,
+            None,
         )?;
         validate_custom_selector_references(
             &task.id,
             "after_selected_exclude",
-            "task id",
             &task.after_selected_exclude,
             &known_ids,
+            None,
         )?;
     }
     Ok(())
@@ -1626,12 +1625,19 @@ fn validate_custom_task_references(
 fn validate_custom_selector_references(
     id: &str,
     field: &str,
-    label: &str,
     values: &[String],
-    known: &BTreeSet<String>,
+    ids: &BTreeSet<String>,
+    categories: Option<&BTreeSet<String>>,
 ) -> Result<()> {
     for value in values {
-        if !known.contains(value) {
+        if !ids.contains(value)
+            && !categories.is_some_and(|names| names.contains(crate::category::canonical(value)))
+        {
+            let label = if categories.is_some() {
+                "task selector"
+            } else {
+                "task id"
+            };
             bail!("updaters.tasks.{id}.{field} references unknown {label} '{value}'");
         }
     }

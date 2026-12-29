@@ -156,6 +156,130 @@ fn functional_categories_collapse_to_six_dashboard_groups() {
     );
     assert_eq!(functional_group_label("maintenance"), "Maintenance");
 }
+
+/// Register tasks through the dashboard event path, draw a frame, and return
+/// the task pane's non-empty rows with markers and status text removed.
+fn rendered_task_pane(tasks: &[(&str, &str)]) -> Vec<String> {
+    let mut model = Model::new(200, true, true);
+    for (label, category) in tasks {
+        apply_dashboard_event(
+            &mut model,
+            DashboardEvent::TaskRegistered {
+                id: label.to_ascii_lowercase(),
+                label: (*label).to_string(),
+                category: (*category).to_string(),
+                depends_on: Vec::new(),
+                accepts_input: false,
+            },
+            None,
+        );
+    }
+    let root = Rect::new(0, 0, 140, 40);
+    let layout = layout_for(root, true, model.right_pane_mode, model.active_pane);
+    let backend = ratatui::backend::TestBackend::new(root.width, root.height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| draw_dashboard(frame, &model, &layout))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let pane = layout.tasks_inner;
+    (pane.top()..pane.bottom())
+        .map(|y| {
+            let row = (pane.left()..pane.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>();
+            row.trim_start_matches('▶')
+                .split("Pending")
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        })
+        .filter(|row| !row.is_empty())
+        .collect()
+}
+
+#[test]
+fn category_aliases_render_under_one_heading() {
+    assert_eq!(
+        rendered_task_pane(&[
+            ("Pacman", "system"),
+            ("Flatpak", "system-packages"),
+            ("Cargo", "language"),
+            ("Extras", "developer-tools"),
+            ("Npm", "language"),
+            ("Adb", "android-mobile"),
+            ("Frida", "mobile-reverse-engineering"),
+            ("Unity", "game-dev"),
+            ("Godot", "game-development"),
+        ]),
+        [
+            "System Packages",
+            "Pacman",
+            "Flatpak",
+            "Developer Tools",
+            "Cargo",
+            "Extras",
+            "Npm",
+            "Mobile & Reverse Engineering",
+            "Adb",
+            "Frida",
+            "Game Development",
+            "Unity",
+            "Godot",
+        ]
+    );
+}
+
+#[test]
+fn built_in_heading_text_joins_its_category_aliases() {
+    assert_eq!(
+        rendered_task_pane(&[
+            ("Cargo", "language"),
+            ("Local", "Developer Tools"),
+            ("Extras", "developer-tools"),
+        ]),
+        ["Developer Tools", "Cargo", "Local", "Extras"]
+    );
+}
+
+#[test]
+fn custom_categories_differing_only_by_case_keep_exact_headings() {
+    assert_eq!(
+        rendered_task_pane(&[("Lower", "lab/tools"), ("Upper", "Lab/tools")]),
+        ["lab/tools", "Lower", "Lab/tools", "Upper"]
+    );
+}
+
+#[test]
+fn unrelated_custom_categories_keep_their_own_headings() {
+    assert_eq!(
+        rendered_task_pane(&[
+            ("Cargo", "language"),
+            ("Postgres", "databases"),
+            ("Redis", "databases"),
+            ("Router", "firmware"),
+        ]),
+        [
+            "Developer Tools",
+            "Cargo",
+            "databases",
+            "Postgres",
+            "Redis",
+            "firmware",
+            "Router",
+        ]
+    );
+}
+
+#[test]
+fn custom_category_headings_drop_terminal_control_sequences() {
+    assert_eq!(
+        rendered_task_pane(&[("Router", "firm\u{1b}[31mware\u{7}")]),
+        ["firmware", "Router"]
+    );
+}
+
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,

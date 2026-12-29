@@ -613,3 +613,149 @@ fn configuration_creation_still_accepts_an_explicit_absent_target() {
     assert!(!missing_environment.exists());
     assert!(!fixture.root.join("state/update-all/runs").exists());
 }
+
+#[test]
+fn category_aliases_select_the_same_plan_and_run_across_catalogs() {
+    let developers = ["builtin/rustup", "ext/external", "local/inline"];
+    let all = [
+        "builtin/rustup",
+        "ext/external",
+        "local/healthy",
+        "local/inline",
+        "local/ordered",
+        "local/prepare",
+    ];
+    let excluded = ["local/ordered", "local/prepare"];
+    for (args, expected) in [
+        (&[][..], &all[..]),
+        (&["--only", "language"], &developers),
+        (&["--only", "developer-tools"], &developers),
+        (&["--only", "Developer Tools"], &developers),
+        (
+            &["--only", "developer-tools,language,ext/external"],
+            &developers,
+        ),
+        (&["--exclude", "developer-tools"], &excluded),
+        (&["--exclude", "language"], &excluded),
+    ] {
+        let fixture = Fixture::new("categories");
+        let root = &fixture.root;
+        fs::copy(provider(), root.join("bin/rustup")).unwrap();
+        let path = root.join("update-all.toml");
+        fs::write(
+            &path,
+            r#"
+[updaters]
+run_all_detected = false
+include = ["developer-tools", "checks", "setup"]
+catalogs = ["catalog.toml"]
+
+[updaters.tasks."local/inline"]
+command = "fixture-marker"
+args = ["selected"]
+category = "language"
+after = ["local/prepare"]
+
+[updaters.tasks."local/prepare"]
+command = "fixture-marker"
+args = ["prepare"]
+category = "setup"
+
+[updaters.tasks."local/healthy"]
+command = "fixture-marker"
+args = ["healthy"]
+category = "checks"
+depends_on = ["developer-tools"]
+requires_selected_any = ["developer-tools"]
+
+[updaters.tasks."local/ordered"]
+command = "fixture-marker"
+args = ["ordered"]
+category = "checks"
+after = ["language"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("catalog.toml"),
+            r#"
+[tasks."ext/external"]
+command = "fixture-marker"
+args = ["cli"]
+category = "developer-tools"
+"#,
+        )
+        .unwrap();
+
+        let invoke = |mode: &str| {
+            let mut command = fixture.command(None);
+            command.arg("--config").arg(&path).args(args).arg(mode);
+            let output = fixture.capture(command);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            output.stdout
+        };
+        let preview: Value = serde_json::from_slice(&invoke("plan")).unwrap();
+        let tasks = preview["tasks"].as_array().unwrap();
+        let mut ids: Vec<_> = tasks
+            .iter()
+            .map(|task| task["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, expected, "{args:?}");
+        if args.is_empty() {
+            let task = |id: &str| tasks.iter().find(|task| task["id"] == id).unwrap();
+            assert_eq!(task("local/ordered")["after"], json!(developers));
+            assert_eq!(task("local/ordered")["depends_on"], json!([]));
+            assert_eq!(task("local/healthy")["depends_on"], json!(developers));
+            assert_eq!(task("local/healthy")["after"], json!([]));
+        }
+        let output = invoke("--plain");
+        let run = fs::read_dir(root.join("state/update-all/runs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.join("run.json").exists())
+            .unwrap();
+        let summary: Value =
+            serde_json::from_slice(&fs::read(run.join("run.json")).unwrap()).unwrap();
+        let mut selected: Vec<_> = summary["selected_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect();
+        selected.sort_unstable();
+        assert_eq!(selected, expected);
+        for (id, marker) in [
+            ("builtin/rustup", "update"),
+            ("local/inline", "selected"),
+            ("ext/external", "cli"),
+            ("local/healthy", "healthy"),
+            ("local/ordered", "ordered"),
+            ("local/prepare", "prepare"),
+        ] {
+            assert_eq!(
+                root.join(format!("{marker}.marker")).exists(),
+                expected.contains(&id)
+            );
+        }
+        let categories: Vec<_> = fs::read_to_string(run.join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["kind"] == "task_registered")
+            .map(|event| event["payload"]["category"].clone())
+            .collect();
+        let groups = if expected == all {
+            json!(["language", "language", "language", "checks", "checks", "setup"])
+        } else if expected == developers {
+            json!(["language", "language", "language"])
+        } else {
+            json!(["checks", "setup"])
+        };
+        assert_eq!(categories, groups.as_array().unwrap().as_slice());
+        assert_eq!(
+            String::from_utf8_lossy(&output).contains("Developer Tools"),
+            expected.contains(&"builtin/rustup")
+        );
+    }
+}
