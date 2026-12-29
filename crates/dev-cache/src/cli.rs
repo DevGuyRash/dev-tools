@@ -1256,8 +1256,22 @@ fn enabled_adapter_names(config: &Config) -> Vec<String> {
     .collect()
 }
 
+#[cfg(target_os = "linux")]
+fn start_diagnostic_scan(root: &RootHandle, json: bool) -> Result<Option<impl Drop>> {
+    crate::lease::diagnostic_scan(root).inspect_err(|_| {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"complete":false, "error_kind":"scan-busy"})
+            );
+        }
+    })
+}
+
 fn report(config: &Config, json: bool) -> Result<i32> {
     let root = observe_root(config)?;
+    #[cfg(target_os = "linux")]
+    let scan = start_diagnostic_scan(&root, json)?;
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = cancelled.clone();
     ctrlc::set_handler(move || {
@@ -1272,6 +1286,8 @@ fn report(config: &Config, json: bool) -> Result<i32> {
             crate::space::write_progress(&mut std::io::stderr().lock(), entries);
         }
     });
+    #[cfg(target_os = "linux")]
+    drop(scan);
     if free_bytes.is_none() && observation.complete {
         observation.fail("free-space-unavailable");
     }
@@ -1584,6 +1600,12 @@ fn gc_command(config: &Config, args: GcArgs, json: bool) -> Result<i32> {
         }
         return Ok(if report.complete { 0 } else { 1 });
     }
+    #[cfg(target_os = "linux")]
+    let scan = if args.apply {
+        None
+    } else {
+        start_diagnostic_scan(&root, json)?
+    };
     let overrides = GcOverrides {
         max_bytes: args.max_bytes,
         min_free_bytes: args.min_free_bytes,
@@ -1605,6 +1627,8 @@ fn gc_command(config: &Config, args: GcArgs, json: bool) -> Result<i32> {
             }
         },
     )?;
+    #[cfg(target_os = "linux")]
+    drop(scan);
     let complete = report.complete;
     print_value(json, &report)?;
     Ok(if args.apply && !complete { 1 } else { 0 })
