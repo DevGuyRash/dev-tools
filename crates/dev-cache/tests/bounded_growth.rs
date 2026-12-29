@@ -451,7 +451,14 @@ fn a_tool_keeps_its_entry_when_only_its_wrapper_is_killed() {
         ),
     )
     .unwrap();
-    let mut wrapper = Command::new(env!("CARGO_BIN_EXE_dev-cache"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dev-cache"));
+    command.env_clear().env("PATH", "/usr/bin:/bin");
+    for name in ["WSL_DISTRO_NAME", "WSL_INTEROP", "COMPUTERNAME"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let mut wrapper = command
         .args(["--config", config.to_str().unwrap(), "exec", "zig", "--", "sh", "-c"])
         .arg("echo built > \"$ZIG_GLOBAL_CACHE_DIR/object\"; echo $$ > pid.tmp; mv pid.tmp pid; exec sleep 60")
         .current_dir(&home)
