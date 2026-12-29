@@ -22,7 +22,7 @@
   - add a command that writes the default configuration;
   - use the shared update and release crates, then release the product;
   - move Update All's similar logic onto the same shared crate.
-- **Release Git authentication** ([#216](https://github.com/FutureDevGuys/dev-tools/issues/216)). Source now keeps personal SSH agents and keys out of workload Git. Dev Auth 0.5.9 does not, so until the next release is installed, a release's Git can still ask the approver's personal SSH agent. On the first release after that, confirm that GitHub accepts the workload's own key. Earlier releases may never have used it.
+- **Release Git authentication** ([#224](https://github.com/FutureDevGuys/dev-tools/issues/224)). Dev Auth 0.5.10 is installed. An approved release workload still needs to confirm HTTPS dry-run access without personal SSH. The local dispatcher stopped before workload handoff, so no GitHub authentication result was observed.
 - Dev Cache's native container cache stays off by default, and native Docker acceptance has not run (#41).
 - WSL, macOS and managed Windows installation acceptance remain open.
 - **Windows readiness.** The owner: "dev tools things are definitely meant to be hermetic and non-bespoke to any OS or machine" and "Dev Tools: make Windows tests pass under Wine". The Windows test programs of the user-facing products now pass under Wine (1,107 passing; the 3 `update-all` package-authority tests need a Python helper and a source checkout, which Wine cannot supply). The Windows overlay contract requires cooperating writers. An external editor can still race the final path replacement after validation. Keep managed updates disabled until the native installation authority is qualified.

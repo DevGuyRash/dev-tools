@@ -280,6 +280,15 @@ struct SetArgs {
 
 #[derive(Debug, Subcommand)]
 enum SetCommand {
+    /// Reproduce and verify one merged product, optionally publishing it.
+    #[cfg(target_os = "linux")]
+    Release(publication::recipe::ReleaseArgs),
+    /// Write a private template for review on this release host.
+    #[cfg(target_os = "linux")]
+    ReleaseSettings {
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Construct one controlled source-bound binary release candidate.
     Build(set_build::SetBuildArgs),
     /// Compare two independently constructed release candidates.
@@ -365,6 +374,23 @@ where
                     command: CrateSetCommand::BootstrapPublish(arguments),
                 }),
         }) => run_result(bootstrap_publish_crate_set(arguments)),
+        #[cfg(target_os = "linux")]
+        Ok(Cli {
+            command:
+                Command::Set(SetArgs {
+                    command: SetCommand::Release(arguments),
+                }),
+        }) => run_result(publication::recipe::release(arguments)),
+        #[cfg(target_os = "linux")]
+        Ok(Cli {
+            command:
+                Command::Set(SetArgs {
+                    command: SetCommand::ReleaseSettings { output },
+                }),
+        }) => run_result(write_new_private_file(
+            &output,
+            include_bytes!("publication/settings.toml"),
+        )),
         Ok(Cli {
             command:
                 Command::Set(SetArgs {

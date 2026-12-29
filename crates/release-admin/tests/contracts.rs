@@ -331,7 +331,6 @@ fn assert_set_build(windows_bytes: Option<&[u8]>) {
     );
     git(&source, &["add", "crates/update-all/Cargo.toml"]);
     git(&source, &["commit", "--quiet", "-m", "fixture"]);
-    let source_commit = git_output(&source, &["rev-parse", "HEAD"]);
 
     let cargo_home = root.path().join("cargo-home");
     fs::create_dir(&cargo_home).unwrap();
@@ -371,6 +370,16 @@ fn assert_set_build(windows_bytes: Option<&[u8]>) {
         format!("{}\n", hex(&root_key.verifying_key().to_bytes())),
     )
     .unwrap();
+
+    fs::create_dir(source.join("release-trust")).unwrap();
+    fs::write(
+        source.join("release-trust/dev-tools-root.json"),
+        &root_document,
+    )
+    .unwrap();
+    git(&source, &["add", "release-trust/dev-tools-root.json"]);
+    git(&source, &["commit", "--quiet", "-m", "signed root"]);
+    let source_commit = git_output(&source, &["rev-parse", "HEAD"]);
 
     let artifact_fixture = root.path().join("artifact-fixture");
     fs::write(&artifact_fixture, b"native release\n").unwrap();
@@ -510,6 +519,111 @@ fn assert_set_build(windows_bytes: Option<&[u8]>) {
             "independent release bytes differ for {name}"
         );
     }
+
+    // Exercise the single-command path with generation 6 as its signed predecessor.
+    let previous = |artifacts| {
+        build_unsigned_product_manifest(&ProductManifestSpec {
+            product: "update-all".into(),
+            generation: 6,
+            version: "1.2.2".into(),
+            source_commit: git_output(&source, &["rev-parse", "HEAD^"]),
+            artifacts,
+        })
+        .unwrap()
+    };
+    let prior = root.path().join("previous.json");
+    let write_prior = |targets: &[&str]| {
+        let document = previous(
+            targets
+                .iter()
+                .map(|target| manifest_artifact("update-all", "1.2.2", target, &artifact_fixture))
+                .collect(),
+        );
+        fs::write(
+            &prior,
+            build_signed_envelope(
+                &document,
+                &[EnvelopeSignature {
+                    key_id: release_id.clone(),
+                    signature: release_key.sign(&document).to_bytes().to_vec(),
+                }],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    write_prior(&["linux-x86_64", "windows-x86_64"]);
+    let settings = root.path().join("settings.toml");
+    let workspace = root.path().join("candidates");
+    fs::create_dir(&workspace).unwrap();
+    fs::set_permissions(&workspace, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        &settings,
+        toml::to_string(&json!({
+            "workspace": workspace, "cargo": fake_cargo, "cargo_home": cargo_home,
+            "git": "/usr/bin/git", "trusted_root_public_key": trusted_root,
+            "signer_profile": "source-maintenance", "dev_auth_command": signer,
+            "git_command": "/missing/git", "gh_command": "/missing/gh",
+            "git_signing_public_key": "unused during preparation"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let recipe = || {
+        let mut command = Command::cargo_bin("release-admin").unwrap();
+        command
+            .current_dir(&source)
+            .args(["set", "release", "update-all", &source_commit])
+            .arg("--settings")
+            .arg(&settings)
+            .arg("--previous-manifest")
+            .arg(&prior);
+        command
+    };
+    git(
+        &source,
+        &["update-ref", "refs/remotes/origin/main", "HEAD^"],
+    );
+    recipe()
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("merged"));
+    git(&source, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fs::write(source.join("untracked"), "unfinished").unwrap();
+    recipe().assert().failure();
+    fs::remove_file(source.join("untracked")).unwrap();
+    recipe().arg("--publish").assert().failure().code(2);
+    recipe().assert().failure().stderr(predicate::str::contains(
+        "cannot drop previously published target windows-x86_64",
+    ));
+    write_prior(&["linux-x86_64"]);
+    assert_eq!(fs::read(&signer_marker).unwrap(), b"xx");
+    recipe()
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("1.2.3 generation 7"));
+    assert_eq!(fs::read(&signer_marker).unwrap(), b"xxxx");
+    fs::remove_file(&fake_cargo).unwrap();
+    fs::remove_file(&signer).unwrap();
+    recipe().arg("--resume").assert().success();
+    let artifact_path = |pass: &str| {
+        workspace.join(format!(
+            "update-all-{source_commit}-{pass}/releases/update-all/update-all-1.2.3-linux-x86_64"
+        ))
+    };
+    fs::write(artifact_path("a"), b"changed").unwrap();
+    recipe()
+        .arg("--resume")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("byte-identical"));
+    fs::write(artifact_path("b"), b"changed").unwrap();
+    recipe()
+        .arg("--resume")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("authenticate release artifact"));
+    assert_eq!(fs::read(&signer_marker).unwrap(), b"xxxx");
 }
 
 #[test]
@@ -1446,4 +1560,27 @@ fn write_git_crate_fixture(root: &std::path::Path) -> (std::path::PathBuf, Strin
     git(&source, &["commit", "--quiet", "-m", "fixture"]);
     let source_commit = git_output(&source, &["rev-parse", "HEAD"]);
     (source, source_commit)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn release_settings_are_private_and_do_not_replace_reviewed_values() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("host.toml");
+    let write = || {
+        let mut cmd = Command::cargo_bin("release-admin").unwrap();
+        cmd.args(["set", "release-settings", "--output"]).arg(&file);
+        cmd
+    };
+    write().assert().success();
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let data: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(data["git"].as_str(), Some("/usr/bin/git"));
+    fs::write(&file, "reviewed").unwrap();
+    write().assert().failure();
+    assert_eq!(fs::read(&file).unwrap(), b"reviewed");
 }
