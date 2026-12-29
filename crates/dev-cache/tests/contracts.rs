@@ -1823,15 +1823,15 @@ fn older_cargo_preserves_native_targets_and_still_uses_sccache() {
     fs::set_permissions(&sccache, fs::Permissions::from_mode(0o755)).expect("sccache mode");
     let path = std::env::join_paths([upstream, PathBuf::from("/usr/bin")]).expect("PATH");
 
-    let output = isolated_command(&alias, temp.path())
+    let mut command = isolated_command(&alias, temp.path());
+    command
         .arg("check")
         .current_dir(project)
         .env("PATH", path)
         .env("DEV_CACHE_CONFIG", config_path)
         .env("DEV_CACHE_REAL_CARGO", real)
-        .env("CARGO_HOME", cargo_home)
-        .output()
-        .expect("older Cargo");
+        .env("CARGO_HOME", cargo_home);
+    let output = command.output().expect("older Cargo");
     assert!(
         output.status.success(),
         "{}",
@@ -1843,6 +1843,17 @@ fn older_cargo_preserves_native_targets_and_still_uses_sccache() {
         "{stdout}"
     );
     assert!(stdout.contains(root.shared().join("sccache").to_string_lossy().as_ref()));
+    let overridden = command
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .output()
+        .unwrap();
+    assert!(overridden.status.success(), "{overridden:?}");
+    assert!(
+        overridden
+            .stdout
+            .starts_with(b"BUILD=\nTARGET=\nWRAPPER=\n"),
+        "{overridden:?}"
+    );
 }
 
 #[cfg(unix)]

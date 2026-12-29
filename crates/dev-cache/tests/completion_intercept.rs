@@ -420,9 +420,6 @@ mod native {
             root: Some(root.root.clone()),
             ..Config::default()
         };
-        config.gc.min_free_bytes = Some(0);
-        config.gc.target_free_bytes = Some(0);
-        fs::write(&fixture.config, toml::to_string(&config).unwrap()).unwrap();
         let run = |args: &[&str]| {
             let args: Vec<_> = args.iter().map(OsString::from).collect();
             let output = fixture.run("uv", &args, 23);
@@ -434,10 +431,18 @@ mod native {
         };
         let sizing = root.control().join("last-size-check.json");
         let routine = root.control().join("last-automatic-gc.json");
-        run(&["cache", "dir"]);
-        run(&["--offline", "cache", "--quiet", "dir", "--no-config"]);
-        assert!(!sizing.exists());
-        assert!(!routine.exists());
+        for threshold in [i64::MAX as u64, 0] {
+            config.gc.min_free_bytes = Some(threshold);
+            config.gc.target_free_bytes = Some(threshold);
+            fs::write(&fixture.config, toml::to_string(&config).unwrap()).unwrap();
+            run(&["cache", "dir"]);
+            run(&["--offline", "cache", "--quiet", "dir", "--no-config"]);
+            run(&["tool", "list"]);
+            run(&["python", "list", "--only-installed"]);
+            run(&["pip", "list", "--format", "json"]);
+            assert!(!sizing.exists());
+            assert!(!routine.exists());
+        }
         run(&["cache", "clean"]);
         assert!(routine.is_file());
     }

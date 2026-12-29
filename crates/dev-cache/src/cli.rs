@@ -1738,9 +1738,9 @@ fn run_adapter_intercept(adapter: Adapter, command: &str, args: Vec<OsString>) -
         }
         return cargo_intercept::delegate(&real, &args, &[], None);
     }
-    // A managed path query must not start collection, even if preparation
+    // A managed metadata query must not start collection, even if preparation
     // reports a full device. Preserve the normal setup error in that case.
-    let cache_query = command == "uv" && crate::dispatch::uv_cache_dir_request(&args);
+    let cache_query = command == "uv" && crate::dispatch::uv_metadata_request(&args);
     let prepare = if cache_query { prepare_root } else { open_root };
     let root = match prepare(&config) {
         Ok(root) => root,
@@ -1760,7 +1760,7 @@ fn run_adapter_intercept(adapter: Adapter, command: &str, args: Vec<OsString>) -
     };
     // Compiler aliases and cache launchers run once per compilation, not once
     // per build. Outer routed tools and explicit GC own full-root maintenance.
-    // UV's cache path query needs the managed environment but no sizing pass.
+    // UV metadata queries need the managed environment but no sizing pass.
     let automatic_maintenance =
         !matches!(adapter, Adapter::Ccache | Adapter::Sccache) && !cache_query;
     if automatic_maintenance {

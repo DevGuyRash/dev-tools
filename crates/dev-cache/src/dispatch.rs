@@ -34,13 +34,13 @@ pub(crate) fn uv_root_version_request(args: &[OsString]) -> bool {
     uv_root_request(args, UvRootRequest::Version)
 }
 
-pub(crate) fn uv_cache_dir_request(args: &[OsString]) -> bool {
-    uv_root_request(args, UvRootRequest::CacheDir)
+pub(crate) fn uv_metadata_request(args: &[OsString]) -> bool {
+    uv_root_request(args, UvRootRequest::ManagedQuery)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UvRootRequest {
-    CacheDir,
+    ManagedQuery,
     UvShell,
     UvxCompletion,
     Version,
@@ -50,21 +50,36 @@ fn uv_root_request(args: &[OsString], request: UvRootRequest) -> bool {
     let shell_request = request != UvRootRequest::Version;
     // Global options can occur on either side of the group and subcommand.
     // Consume their values below before recognizing any positional word.
-    let mut group = false;
+    let mut group: Option<&[u8]> = None;
     let mut dir = false;
     let mut bin = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_encoded_bytes();
         match (request, arg) {
-            (UvRootRequest::UvShell, b"generate-shell-completion") if !group => return true,
-            (UvRootRequest::UvShell, b"tool" | b"python") | (UvRootRequest::CacheDir, b"cache")
-                if !group =>
+            (UvRootRequest::UvShell, b"generate-shell-completion") if group.is_none() => {
+                return true
+            }
+            (UvRootRequest::UvShell, b"tool" | b"python")
+            | (UvRootRequest::ManagedQuery, b"cache" | b"tool" | b"python" | b"pip")
+                if group.is_none() =>
             {
-                group = true;
+                group = Some(arg);
                 continue;
             }
-            (_, b"dir") if group && !dir => {
+            (UvRootRequest::ManagedQuery, _) if group.is_some() && !arg.starts_with(b"-") => {
+                // Once a query subcommand is known its arguments belong to it.
+                return matches!(
+                    (group, arg),
+                    (Some(b"cache"), b"dir" | b"size")
+                        | (Some(b"tool" | b"python"), b"list")
+                        | (
+                            Some(b"pip"),
+                            b"list" | b"freeze" | b"show" | b"tree" | b"check"
+                        )
+                );
+            }
+            (UvRootRequest::UvShell, b"dir") if group.is_some() && !dir => {
                 dir = true;
                 continue;
             }
