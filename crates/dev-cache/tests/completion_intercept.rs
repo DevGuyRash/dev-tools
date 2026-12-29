@@ -39,6 +39,7 @@ fn uv_completion_skips_only_recognized_global_options() {
     for option in [
         "--cache-dir",
         "--color",
+        "--tls-ca-store",
         "--allow-insecure-host",
         "--directory",
         "--project",
@@ -156,6 +157,11 @@ fn shell_path_queries_are_not_tool_executions_or_managed_cache_queries() {
             vec!["run", group, "dir"],
             vec!["--", group, "dir"],
             vec![group, "dir-extra"],
+            vec![group, "--directory", "dir"],
+            vec![group, "dir", "--unknown"],
+            vec![group, "dir", "run"],
+            vec![group, "generate-shell-completion"],
+            vec![group, "--", "dir"],
         ] {
             assert_eq!(classify(&args), Dispatch::Adapter(Adapter::Uv), "{args:?}");
         }
@@ -271,6 +277,28 @@ mod native {
     fn shell_requests() -> Vec<(&'static str, Vec<OsString>)> {
         [
             ("uv", vec!["generate-shell-completion", "bash"]),
+            (
+                "uv",
+                vec![
+                    "--tls-ca-store",
+                    "bundled",
+                    "generate-shell-completion",
+                    "zsh",
+                ],
+            ),
+            (
+                "uvx",
+                vec![
+                    "--tls-ca-store=system",
+                    "--generate-shell-completion",
+                    "zsh",
+                ],
+            ),
+            ("uv", vec!["tool", "--quiet", "dir", "--offline"]),
+            (
+                "uv",
+                vec!["python", "--offline", "dir", "--no-config", "--bin"],
+            ),
             ("uv", vec!["--quiet", "generate-shell-completion", "zsh"]),
             (
                 "uv",
@@ -382,6 +410,36 @@ mod native {
         assert_eq!(output.status.code(), Some(12), "{output:?}");
         assert!(output.stdout.is_empty());
         assert!(String::from_utf8_lossy(&output.stderr).contains("exclusive maintenance"));
+    }
+
+    #[test]
+    fn cache_path_stays_routed_but_only_workloads_trigger_maintenance() {
+        let fixture = Fixture::new();
+        let root = RootHandle::initialize(&fixture.home.path().join("cache-root")).unwrap();
+        let mut config = Config {
+            root: Some(root.root.clone()),
+            ..Config::default()
+        };
+        config.gc.min_free_bytes = Some(0);
+        config.gc.target_free_bytes = Some(0);
+        fs::write(&fixture.config, toml::to_string(&config).unwrap()).unwrap();
+        let run = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            let output = fixture.run("uv", &args, 23);
+            assert_eq!(output.status.code(), Some(23), "{output:?}");
+            assert_eq!(
+                output.stderr.split(|b| *b == b'\n').next().unwrap(),
+                root.shared().join("uv").as_os_str().as_bytes()
+            );
+        };
+        let sizing = root.control().join("last-size-check.json");
+        let routine = root.control().join("last-automatic-gc.json");
+        run(&["cache", "dir"]);
+        run(&["--offline", "cache", "--quiet", "dir", "--no-config"]);
+        assert!(!sizing.exists());
+        assert!(!routine.exists());
+        run(&["cache", "clean"]);
+        assert!(routine.is_file());
     }
 
     #[test]

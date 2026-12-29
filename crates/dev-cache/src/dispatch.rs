@@ -34,8 +34,13 @@ pub(crate) fn uv_root_version_request(args: &[OsString]) -> bool {
     uv_root_request(args, UvRootRequest::Version)
 }
 
+pub(crate) fn uv_cache_dir_request(args: &[OsString]) -> bool {
+    uv_root_request(args, UvRootRequest::CacheDir)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum UvRootRequest {
+    CacheDir,
     UvShell,
     UvxCompletion,
     Version,
@@ -43,18 +48,29 @@ enum UvRootRequest {
 
 fn uv_root_request(args: &[OsString], request: UvRootRequest) -> bool {
     let shell_request = request != UvRootRequest::Version;
+    // Global options can occur on either side of the group and subcommand.
+    // Consume their values below before recognizing any positional word.
+    let mut group = false;
+    let mut dir = false;
+    let mut bin = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_encoded_bytes();
         match (request, arg) {
-            (UvRootRequest::UvShell, b"generate-shell-completion") => return true,
-            (UvRootRequest::UvShell, b"tool" | b"python") => {
-                // Unlike `uv cache dir`, these paths do not depend on routing.
-                return match args.as_slice() {
-                    [sub] => sub == "dir",
-                    [sub, flag] => sub == "dir" && flag == "--bin",
-                    _ => false,
-                };
+            (UvRootRequest::UvShell, b"generate-shell-completion") if !group => return true,
+            (UvRootRequest::UvShell, b"tool" | b"python") | (UvRootRequest::CacheDir, b"cache")
+                if !group =>
+            {
+                group = true;
+                continue;
+            }
+            (_, b"dir") if group && !dir => {
+                dir = true;
+                continue;
+            }
+            (UvRootRequest::UvShell, b"--bin") if dir && !bin => {
+                bin = true;
+                continue;
             }
             (UvRootRequest::Version, b"--version" | b"-V") => return args.next().is_none(),
             _ => {}
@@ -70,6 +86,7 @@ fn uv_root_request(args: &[OsString], request: UvRootRequest) -> bool {
                 return true;
             }
             b"--cache-dir"
+            | b"--tls-ca-store"
             | b"--color"
             | b"--allow-insecure-host"
             | b"--directory"
@@ -106,7 +123,7 @@ fn uv_root_request(args: &[OsString], request: UvRootRequest) -> bool {
             _ => return false,
         }
     }
-    false
+    dir
 }
 
 pub fn is_intercept_name(command: &str) -> bool {
