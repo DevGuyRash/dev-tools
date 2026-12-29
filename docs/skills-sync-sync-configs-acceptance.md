@@ -22,3 +22,13 @@ Update All 0.1.8 installed the authenticated public releases into receipt-owned 
 A disposable copy of both managed layouts exercised rollback to each previous version and return to each new version with networking disabled and no external commands on `PATH`. A private mount at the original home path preserved receipt path authority while keeping the live layouts untouched. The sandbox needs a normal private `/dev` for the updater's closed-stdin `/dev/null`; omitting it fails before candidate execution and is not product rollback evidence. All four rollback operations and the resulting executable version checks passed. Live artifact hashes remained unchanged.
 
 Binary rollback restores the executable, not upstream changes or configuration merges already applied. These results qualify the named Linux product changes; they do not claim full common doctor/update conformance, native Windows/macOS acceptance, or performance acceptance for unrelated commands.
+
+## Skills Sync 0.2.1
+
+[Skills Sync 0.2.1](https://github.com/FutureDevGuys/dev-tools/releases/tag/skills-sync%2Fv0.2.1) derives from signed source commit `c694301c9ce99e4552eb0b3db1a85ce3f032a133`. Two independent signed sets were identical, and native publication verified the public assets.
+
+| Product | Target | Generation | Bytes | SHA-256 |
+| --- | --- | --- | --- | --- |
+| Skills Sync 0.2.1 | linux-x86_64 | 7 | 2,056,040 | `dae1d37fa0eb9a9b012fe863293c90389352fe76029420bec76a2637c2dc6859` |
+
+Update All installed the release, and the installed bytes matched the signed hash. The real Antigravity acceptance test passed with the installed binary, Node 26.15.1 and the `skills` 1.11.0 and 1.12.2 CLIs. An Update All run then checked 68 tracked skills with Antigravity selected, and each had its link in the shared Antigravity directory. Rollback was not repeated for this release. The 0.2.0 binary remains retained.

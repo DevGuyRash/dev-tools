@@ -8,7 +8,7 @@ The opt-in real-provider acceptance test runs with `SKILLS_SYNC_ACCEPTANCE_NODE=
 
 For Antigravity, skills-sync links global skills into `~/.gemini/config/skills`, which the app and its CLI share, and checks that link itself. Select either `antigravity` or `antigravity-cli`. Restoring a missing skill needs npm skills 1.8.0 or newer, because earlier versions install into a folder that the app no longer reads. Existing legacy directories are still audited. To test this path, use the command above with `real_antigravity` in place of `real_upstream` and a CLI from 1.8.0 on. The test installs for Codex and Antigravity together, updates a shared skill, repairs a missing link and restores deleted files. An Antigravity-only install can live outside the canonical root and stays app-owned.
 
-Set `SKILLS_SYNC_ACCEPTANCE_BINARY=/absolute/skills-sync` as well to exercise an explicitly selected installed release instead of Cargo's build. [Linux release acceptance](skills-sync-sync-configs-acceptance.md) records the source-bound Skills Sync 0.2.0 and SyncConfigs 0.2.1 artifacts and rollback evidence.
+Set `SKILLS_SYNC_ACCEPTANCE_BINARY=/absolute/skills-sync` as well to exercise an explicitly selected installed release instead of Cargo's build. [Linux release acceptance](skills-sync-sync-configs-acceptance.md) records the source-bound Skills Sync 0.2.0 and SyncConfigs 0.2.1 artifacts and rollback evidence, and Skills Sync 0.2.1.
 
 `skills-sync` reconciles agent skill discovery, locking, linking, adoption, dry-run, and JSON output from explicit public provider definitions. Personal source manifests, agent selection, and managed-lock policy belong to the caller.
 
