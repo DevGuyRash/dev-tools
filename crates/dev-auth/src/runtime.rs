@@ -3291,11 +3291,18 @@ pub fn exec_broker_git(arguments: &[OsString]) -> Result<()> {
         bail!("broker ssh-keygen adapter path contains whitespace");
     }
     let ssh_command = if profile.ssh_keys.is_empty() {
-        "/usr/bin/false"
+        "/usr/bin/false".to_owned()
     } else {
-        &policy.programs.ssh
+        // OpenSSH's own files can replace SSH_AUTH_SOCK (IdentityAgent) and add
+        // key files. An explicit configuration file also skips the system one.
+        // Allowing only public keys leaves no password prompt to fall back to.
+        // Git passes this to a shell, so the path is quoted.
+        format!(
+            "'{}' -F /dev/null -o IdentityFile=none -o PreferredAuthentications=publickey",
+            policy.programs.ssh.replace('\'', r"'\''")
+        )
     };
-    let configuration = broker_git_configuration(profile, helper, ssh_keygen, ssh_command);
+    let configuration = broker_git_configuration(profile, helper, ssh_keygen, &ssh_command);
     let signing_socket = validated_agent_socket(
         crate::broker_agent::SIGNING_AGENT_ENV,
         crate::broker_protocol::SshOperationPurpose::GitSigning,
@@ -3314,6 +3321,10 @@ pub fn exec_broker_git(arguments: &[OsString]) -> Result<()> {
     command
         .args(arguments)
         .env("GIT_CONFIG_COUNT", configuration.len().to_string())
+        // Git drops GIT_CONFIG_COUNT for Git it starts in another repository, and
+        // `git -c` outranks it. Neither is true of GIT_SSH_COMMAND.
+        .env("GIT_SSH_COMMAND", &ssh_command)
+        .env("GIT_SSH_VARIANT", "ssh")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "/usr/bin/false")
         .env("SSH_ASKPASS", "/usr/bin/false")
@@ -3325,12 +3336,7 @@ pub fn exec_broker_git(arguments: &[OsString]) -> Result<()> {
         command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
     }
     if let Some(socket) = authentication_socket {
-        command
-            .env("SSH_AUTH_SOCK", socket)
-            .env("GIT_SSH", &policy.programs.ssh)
-            .env("GIT_SSH_VARIANT", "ssh");
-    } else {
-        command.env("GIT_SSH", "/usr/bin/false");
+        command.env("SSH_AUTH_SOCK", socket);
     }
     if let Some(socket) = signing_socket {
         command.env(crate::broker_agent::SIGNING_AGENT_ENV, socket);
