@@ -1,5 +1,7 @@
 # Active work
 
+- **Dev Auth #212** (`fix/approval-ux-212`). Workload approval fallback still needs a native signal that distinguishes an unanswered request and confirms the desktop dialog closed. The current pkexec exit and environment handoff timeout cannot establish both.
+
 - **Update All service review** (#222, #233, ADR 0054) on `fix/service-selection-222` awaits installed signed Linux acceptance with simulated providers and an isolated terminal.
 
 - **Managed updates** (#220, #221 and #240) on `fix/update-outcomes-220` have signed Linux fixture coverage for activation, repeat, rollback and release discovery. Published-release acceptance remains separate.

@@ -4,7 +4,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 #[cfg(target_os = "linux")]
 use base64::Engine as _;
 use std::io::{self, Read};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 mod completion;
 mod doctor;
@@ -909,6 +909,217 @@ fn run_setup_helper_os() -> Result<i32> {
     )
 }
 
+/// The most bytes accepted before Enter or end of input. The kernel silently cuts
+/// a longer canonical line to 4095 bytes, so 4095 cannot be trusted as complete.
+#[cfg(target_os = "linux")]
+const TERMINAL_LINE_LIMIT: usize = 4094;
+
+#[cfg(target_os = "linux")]
+enum HiddenLine {
+    Entered(Zeroizing<Vec<u8>>),
+    Interrupted(nix::sys::signal::Signal),
+}
+
+/// Standard input's terminal with echo disabled. Signals that would end or stop
+/// the process are held in a descriptor until the terminal has been restored.
+#[cfg(target_os = "linux")]
+struct HiddenTerminal {
+    input: std::fs::File,
+    screen: std::fs::File,
+    saved: nix::sys::termios::Termios,
+    signals: nix::sys::signalfd::SignalFd,
+    previous_mask: nix::sys::signal::SigSet,
+    active: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl HiddenTerminal {
+    fn enter() -> Result<Self> {
+        use nix::sys::signal::{SigSet, SigmaskHow, Signal};
+        use nix::sys::signalfd::{SfdFlags, SignalFd};
+        use nix::sys::termios::{tcgetattr, tcsetattr, InputFlags, LocalFlags, SetArg};
+        use std::fs::File;
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let input = File::from(
+            io::stdin()
+                .as_fd()
+                .try_clone_to_owned()
+                .context("retain the credential terminal")?,
+        );
+        // Standard input may be open read-only. Reopen the same terminal for the
+        // prompt, or use the inherited descriptor when it cannot be reopened.
+        let screen = File::options()
+            .write(true)
+            .custom_flags(nix::libc::O_NOCTTY)
+            .open("/proc/self/fd/0")
+            .or_else(|_| input.try_clone())
+            .context("open the credential terminal for its prompt")?;
+        let saved = tcgetattr(&input).context("save terminal attributes")?;
+        let mut held = SigSet::empty();
+        for signal in [
+            Signal::SIGINT,
+            Signal::SIGTERM,
+            Signal::SIGHUP,
+            Signal::SIGQUIT,
+            Signal::SIGTSTP,
+        ] {
+            held.add(signal);
+        }
+        let signals = SignalFd::with_flags(&held, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK)
+            .context("observe terminal interruption")?;
+        let previous_mask = held
+            .thread_swap_mask(SigmaskHow::SIG_BLOCK)
+            .context("hold terminal interruption")?;
+        let hidden = Self {
+            input,
+            screen,
+            saved,
+            signals,
+            previous_mask,
+            active: true,
+        };
+        let mut modes = hidden.saved.clone();
+        modes
+            .local_flags
+            .remove(LocalFlags::ECHO | LocalFlags::ECHONL);
+        modes
+            .local_flags
+            .insert(LocalFlags::ICANON | LocalFlags::ISIG);
+        modes.input_flags.insert(InputFlags::ICRNL);
+        tcsetattr(&hidden.input, SetArg::TCSAFLUSH, &modes).context("disable terminal echo")?;
+        Ok(hidden)
+    }
+
+    fn read_line(&mut self) -> Result<HiddenLine> {
+        use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+        use std::io::Write;
+        use std::os::fd::AsFd;
+
+        self.screen
+            .write_all(b"Service credential (input hidden): ")
+            .context("show the credential prompt")?;
+        // Leave room for one byte over the limit and the newline.
+        let mut line = Zeroizing::new(vec![0_u8; TERMINAL_LINE_LIMIT + 2]);
+        let mut filled = 0;
+        loop {
+            let mut ready = [
+                PollFd::new(self.signals.as_fd(), PollFlags::POLLIN),
+                PollFd::new(self.input.as_fd(), PollFlags::POLLIN),
+            ];
+            match poll(&mut ready, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => return Err(error).context("wait for terminal input"),
+            }
+            let input_ready = ready[1].any() != Some(false);
+            if let Some(signal) = self
+                .signals
+                .read_signal()
+                .context("read terminal interruption")?
+            {
+                return Ok(HiddenLine::Interrupted(
+                    nix::sys::signal::Signal::try_from(signal.ssi_signo as i32)
+                        .context("identify terminal interruption")?,
+                ));
+            }
+            if !input_ready {
+                continue;
+            }
+            let count = self
+                .input
+                .read(&mut line[filled..])
+                .context("read service credential from the terminal")?;
+            let newline = count > 0 && line[filled + count - 1] == b'\n';
+            filled += count;
+            let length = filled - usize::from(newline);
+            if length > TERMINAL_LINE_LIMIT {
+                bail!("service credential is too long to type in a terminal; pipe it to standard input");
+            }
+            if newline || count == 0 {
+                if length == 0 {
+                    bail!("no service credential was entered");
+                }
+                if !newline {
+                    bail!("terminal input ended before Enter was pressed");
+                }
+                line.truncate(length);
+                return Ok(HiddenLine::Entered(line));
+            }
+        }
+    }
+
+    /// Restore the terminal first, then the signal mask. Unread input is
+    /// discarded so that it cannot reach the operator's shell.
+    fn restore(&mut self) -> Result<()> {
+        use nix::sys::termios::{tcsetattr, SetArg};
+        use std::io::Write;
+
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        let modes = tcsetattr(&self.input, SetArg::TCSAFLUSH, &self.saved);
+        // Enter was not echoed, so end the prompt's line. This is cosmetic.
+        let _ = self.screen.write_all(b"\n");
+        let mask = self.previous_mask.thread_set_mask();
+        modes.context("restore terminal echo")?;
+        mask.context("restore the terminal signal mask")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for HiddenTerminal {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_hidden_service_credential() -> Result<Zeroizing<Vec<u8>>> {
+    loop {
+        let mut hidden = HiddenTerminal::enter()?;
+        let line = hidden.read_line();
+        let restored = hidden.restore();
+        match line? {
+            HiddenLine::Entered(value) => {
+                restored?;
+                return Ok(value);
+            }
+            HiddenLine::Interrupted(signal) => {
+                // Apply the signal's own disposition now that echo is back. This
+                // returns after a suspended job resumes, or when the caller
+                // ignores the signal. Both cases ask again from the start.
+                let mut interruption = nix::sys::signal::SigSet::empty();
+                interruption.add(signal);
+                interruption
+                    .thread_unblock()
+                    .context("release terminal interruption")?;
+                nix::sys::signal::raise(signal).context("apply terminal interruption")?;
+            }
+        }
+    }
+}
+
+/// Read a service credential from a hidden prompt when standard input is a Linux
+/// terminal, and otherwise from standard input through end of file.
+fn read_service_credential(input_context: &'static str) -> Result<Zeroizing<Vec<u8>>> {
+    #[cfg(target_os = "linux")]
+    if std::io::IsTerminal::is_terminal(&io::stdin()) {
+        return read_hidden_service_credential();
+    }
+    let mut value = Zeroizing::new(Vec::new());
+    io::stdin()
+        .take(REQUEST_LIMIT + 1)
+        .read_to_end(&mut value)
+        .context(input_context)?;
+    if value.len() as u64 > REQUEST_LIMIT {
+        bail!("service credential exceeds the size limit");
+    }
+    Ok(value)
+}
+
 #[cfg(unix)]
 fn run_setup(mut arguments: impl Iterator<Item = String>) -> Result<i32> {
     let operation = arguments.next().context(usage())?;
@@ -1520,15 +1731,8 @@ fn run_setup(mut arguments: impl Iterator<Item = String>) -> Result<i32> {
             if !cfg!(target_os = "linux") {
                 bail!("setup credential enrollment requires a native platform backend");
             }
-            let mut value = Vec::new();
-            io::stdin()
-                .take(REQUEST_LIMIT + 1)
-                .read_to_end(&mut value)
-                .context("read system service credential from standard input")?;
-            if value.len() as u64 > REQUEST_LIMIT {
-                value.zeroize();
-                bail!("service credential exceeds the size limit");
-            }
+            let mut value =
+                read_service_credential("read system service credential from standard input")?;
             let result = match operation.as_str() {
                 "enroll-system" => dev_auth::setup::enroll_system_service_credential(&value),
                 "enroll-user" => dev_auth::enroll_user_broker_service_token(&value),
@@ -2125,15 +2329,7 @@ fn run() -> Result<i32> {
             if arguments.next().is_some() {
                 bail!("enroll accepts no arguments");
             }
-            let mut value = Vec::new();
-            io::stdin()
-                .take(REQUEST_LIMIT + 1)
-                .read_to_end(&mut value)
-                .context("read service credential from standard input")?;
-            if value.len() as u64 > REQUEST_LIMIT {
-                value.zeroize();
-                bail!("service credential exceeds the size limit");
-            }
+            let mut value = read_service_credential("read service credential from standard input")?;
             let result = dev_auth::enroll_service_account_token(&value);
             value.zeroize();
             result?;
@@ -2727,6 +2923,37 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn terminal_reader_preserves_the_line_before_storage() {
+    use nix::sys::signal::SigSet;
+    use nix::sys::signalfd::{SfdFlags, SignalFd};
+    use std::fs::File;
+    use std::io::Write;
+
+    // Use a private PTY for the line discipline, without changing the test
+    // runner's stdin or signal mask. The public CLI tests cover enter/restore.
+    let pty = nix::pty::openpty(None, None).unwrap();
+    let mut master = File::from(pty.master);
+    let input = File::from(pty.slave);
+    let mut terminal = HiddenTerminal {
+        saved: nix::sys::termios::tcgetattr(&input).unwrap(),
+        screen: input.try_clone().unwrap(),
+        input,
+        signals: SignalFd::with_flags(&SigSet::empty(), SfdFlags::SFD_NONBLOCK).unwrap(),
+        previous_mask: SigSet::empty(),
+        active: false,
+    };
+    let expected = format!("  synthetic-{}-end  ", "x".repeat(4076));
+    assert_eq!(expected.len(), 4094);
+    master.write_all(expected.as_bytes()).unwrap();
+    master.write_all(b"\n").unwrap();
+    let HiddenLine::Entered(line) = terminal.read_line().unwrap() else {
+        panic!("unexpected interruption");
+    };
+    assert_eq!(line.as_slice(), expected.as_bytes());
 }
 
 #[cfg(all(test, target_os = "linux"))]
