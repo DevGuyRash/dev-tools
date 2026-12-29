@@ -3291,11 +3291,13 @@ pub fn exec_broker_git(arguments: &[OsString]) -> Result<()> {
         bail!("broker ssh-keygen adapter path contains whitespace");
     }
     let ssh_command = if profile.ssh_keys.is_empty() {
-        "/usr/bin/false"
+        "/usr/bin/false".to_owned()
     } else {
-        &policy.programs.ssh
+        // OpenSSH's own files can replace SSH_AUTH_SOCK (IdentityAgent) and add
+        // key files. An explicit configuration file also skips the system one.
+        format!("{} -F /dev/null -o IdentityFile=none", policy.programs.ssh)
     };
-    let configuration = broker_git_configuration(profile, helper, ssh_keygen, ssh_command);
+    let configuration = broker_git_configuration(profile, helper, ssh_keygen, &ssh_command);
     let signing_socket = validated_agent_socket(
         crate::broker_agent::SIGNING_AGENT_ENV,
         crate::broker_protocol::SshOperationPurpose::GitSigning,
@@ -3327,7 +3329,6 @@ pub fn exec_broker_git(arguments: &[OsString]) -> Result<()> {
     if let Some(socket) = authentication_socket {
         command
             .env("SSH_AUTH_SOCK", socket)
-            .env("GIT_SSH", &policy.programs.ssh)
             .env("GIT_SSH_VARIANT", "ssh");
     } else {
         command.env("GIT_SSH", "/usr/bin/false");

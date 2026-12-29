@@ -27,6 +27,10 @@ mod enrolled_store;
 #[path = "support/generic_projection.rs"]
 mod generic_projection;
 
+#[cfg(target_os = "linux")]
+#[path = "support/ssh_isolation.rs"]
+mod ssh_isolation;
+
 const PUBLIC_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Native setup and recovery subprocess bounds only catch hangs. A recovery
 /// stage spends about a second of CPU on dozens of fsyncs, so its wall time
