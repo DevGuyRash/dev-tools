@@ -351,6 +351,35 @@ impl EntryClaim {
     }
 }
 
+/// Avoid duplicate explicit payload scans without creating state, taking the
+/// root exclusively, or participating in collection. Directory flock is an
+/// optimization only. Where unavailable, retain independent observations.
+#[cfg(target_os = "linux")]
+pub(crate) fn diagnostic_scan(root: &RootHandle) -> Result<Option<impl Drop>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Leave invalid layouts to the scanner's usual error reporting.
+    if crate::space::validate_root(root).is_err() {
+        return Ok(None);
+    }
+    let Ok(file) = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&root.platform_root)
+    else {
+        return Ok(None);
+    };
+    match file.try_lock_exclusive() {
+        Ok(()) => Ok(Some(HeldLock(file))),
+        Err(error) if lock_is_contended(&error) => {
+            bail!(
+                "cache size scan is busy in this runtime domain{}",
+                holder_hint(&file)
+            )
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 impl CollectorLock {
     pub(crate) fn try_new(root: &RootHandle) -> Result<Option<Self>> {
         Ok(

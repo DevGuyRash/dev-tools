@@ -11,6 +11,7 @@ SyncConfigs also maintains product-local records, including [durable overlay pub
 
 | ADR | Decision | Status | Verification |
 | --- | --- | --- | --- |
+| [0152](0152-dev-cache-diagnostic-scan-coordination.md) | Dev Cache avoids overlapping explicit Linux reports and GC previews | proposed | Linux overlap and interruption checks passed, installed release pending |
 | [0151](0151-port-guard.md) | Port Guard limits chosen ports to approved devices from its own nftables table, so other firewall tools' rules can't open them | proposed | hermetic Linux source tests and virtual machine restarts passed; installed-release acceptance pending |
 | [0150](0150-dev-cache-overlapping-maintenance.md) | Dev Cache coalesces optional post-command work without gating low-space recovery | proposed | Linux overlap and routing checks passed; installed release pending |
 | [0149](0149-dev-cache-shell-discovery.md) | Dev Cache passes native UVX completion variants and UV installation-path queries directly to the tool | proposed | Linux source and native CLI checks passed; installed release pending |

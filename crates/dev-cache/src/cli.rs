@@ -1256,8 +1256,22 @@ fn enabled_adapter_names(config: &Config) -> Vec<String> {
     .collect()
 }
 
+#[cfg(target_os = "linux")]
+fn start_diagnostic_scan(root: &RootHandle, json: bool) -> Result<Option<impl Drop>> {
+    crate::lease::diagnostic_scan(root).inspect_err(|_| {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"complete":false, "error_kind":"scan-busy"})
+            );
+        }
+    })
+}
+
 fn report(config: &Config, json: bool) -> Result<i32> {
     let root = observe_root(config)?;
+    #[cfg(target_os = "linux")]
+    let scan = start_diagnostic_scan(&root, json)?;
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = cancelled.clone();
     ctrlc::set_handler(move || {
@@ -1272,6 +1286,8 @@ fn report(config: &Config, json: bool) -> Result<i32> {
             crate::space::write_progress(&mut std::io::stderr().lock(), entries);
         }
     });
+    #[cfg(target_os = "linux")]
+    drop(scan);
     if free_bytes.is_none() && observation.complete {
         observation.fail("free-space-unavailable");
     }
@@ -1584,6 +1600,12 @@ fn gc_command(config: &Config, args: GcArgs, json: bool) -> Result<i32> {
         }
         return Ok(if report.complete { 0 } else { 1 });
     }
+    #[cfg(target_os = "linux")]
+    let scan = if args.apply {
+        None
+    } else {
+        start_diagnostic_scan(&root, json)?
+    };
     let overrides = GcOverrides {
         max_bytes: args.max_bytes,
         min_free_bytes: args.min_free_bytes,
@@ -1605,6 +1627,8 @@ fn gc_command(config: &Config, args: GcArgs, json: bool) -> Result<i32> {
             }
         },
     )?;
+    #[cfg(target_os = "linux")]
+    drop(scan);
     let complete = report.complete;
     print_value(json, &report)?;
     Ok(if args.apply && !complete { 1 } else { 0 })
@@ -1714,7 +1738,11 @@ fn run_adapter_intercept(adapter: Adapter, command: &str, args: Vec<OsString>) -
         }
         return cargo_intercept::delegate(&real, &args, &[], None);
     }
-    let root = match open_root(&config) {
+    // A managed metadata query must not start collection, even if preparation
+    // reports a full device. Preserve the normal setup error in that case.
+    let cache_query = command == "uv" && crate::dispatch::uv_metadata_request(&args);
+    let prepare = if cache_query { prepare_root } else { open_root };
+    let root = match prepare(&config) {
         Ok(root) => root,
         Err(error) if is_read_only_root_failure(&error) => {
             return delegate_without_cache(&real, &args, compiler_intercept);
@@ -1732,7 +1760,9 @@ fn run_adapter_intercept(adapter: Adapter, command: &str, args: Vec<OsString>) -
     };
     // Compiler aliases and cache launchers run once per compilation, not once
     // per build. Outer routed tools and explicit GC own full-root maintenance.
-    let automatic_maintenance = !matches!(adapter, Adapter::Ccache | Adapter::Sccache);
+    // UV metadata queries need the managed environment but no sizing pass.
+    let automatic_maintenance =
+        !matches!(adapter, Adapter::Ccache | Adapter::Sccache) && !cache_query;
     if automatic_maintenance {
         maybe_automatic_gc(&root, &config, true);
     }
