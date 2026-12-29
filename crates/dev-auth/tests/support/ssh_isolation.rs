@@ -59,7 +59,7 @@ fn exercise(paths: &dev_auth::setup::SetupPaths, root: &Path) {
     fs::write(
         &ssh,
         format!(
-            "#!/bin/sh\n/usr/bin/ssh -G \"$@\" > '{}'\n/usr/bin/ssh-add -L > '{}'\nexit 1\n",
+            "#!/bin/sh\n/usr/bin/ssh -G \"$@\" >> '{}'\n/usr/bin/ssh-add -L >> '{}'\nexit 1\n",
             effective.display(),
             offered.display()
         ),
@@ -67,9 +67,14 @@ fn exercise(paths: &dev_auth::setup::SetupPaths, root: &Path) {
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     fs::copy("/usr/bin/git", root.join("native-tool")).unwrap();
+    // The first Git is told to use another SSH command. The second starts after
+    // the settings Git considers local to one repository are gone, as in a hook.
     fs::write(
         root.join("generic-worker"),
-        "#!/bin/sh\nexec git ls-remote ssh://git@host.invalid/fixture.git\n",
+        r#"#!/bin/sh
+git -c core.sshCommand=/usr/bin/false ls-remote ssh://git@direct.invalid/fixture.git
+git -c alias.nested='!unset $(git rev-parse --local-env-vars); git ls-remote ssh://git@nested.invalid/fixture.git' nested
+"#,
     )
     .unwrap();
     let policy_path = user.dir.join(".config/dev-auth/policy-v3.toml");
@@ -102,20 +107,38 @@ fn exercise(paths: &dev_auth::setup::SetupPaths, root: &Path) {
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    assert!(effective.contains("hostname host.invalid\n"), "{effective}");
-    let identities = effective
+    let settings = effective
         .lines()
-        .filter(|line| line.starts_with("identityagent ") || line.starts_with("identityfile "))
-        .collect::<Vec<_>>();
-    assert_eq!(identities, ["identityfile none"]);
-    assert!(effective.contains("identitiesonly no\n"), "{effective}");
+        .filter(|line| {
+            [
+                "hostname ",
+                "identitiesonly ",
+                "identityagent ",
+                "identityfile ",
+                "preferredauthentications ",
+            ]
+            .iter()
+            .any(|setting| line.starts_with(setting))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        settings.into_iter().collect::<Vec<_>>(),
+        [
+            "hostname direct.invalid",
+            "hostname nested.invalid",
+            "identitiesonly no",
+            "identityfile none",
+            "preferredauthentications publickey",
+        ],
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let offered = fs::read_to_string(&offered).unwrap();
     let offered = offered
         .lines()
         .map(|line| line.split(' ').take(2).collect::<Vec<_>>())
         .collect::<Vec<_>>();
-    assert_eq!(
-        offered,
-        [workload_key.split(' ').take(2).collect::<Vec<_>>()]
-    );
+    let workload_key = workload_key.split(' ').take(2).collect::<Vec<_>>();
+    assert_eq!(offered, [workload_key.clone(), workload_key]);
 }
