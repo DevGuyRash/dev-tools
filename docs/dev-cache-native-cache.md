@@ -162,7 +162,9 @@ Use a guest-only setup controller and trace the experimental CLI directly with `
 
 On source `e97059c`, a debug build of Dev Cache 0.1.16 with `experimental-container-cache` (SHA-256 `cc407266672551efc1bd1f1076f61ded6cd9aef58e32dcdc07b9af15e7539636`) reported `experimental-unqualified` and unknown source revision. Separate offline Linux 6.18.71-2-lts x86_64 VMs used rootful Docker 29.10.2 (`d47b472234`), the direct verified `/usr/bin/dockerd` listener, API 1.51 and strace 7.4. Both overlay2 and VFS passed these checks. Docker returned `CachesDeleted: null` and zero reclaimed bytes for the active 772,200-byte record. Both interrupted batches actually removed the first two IDs. The CLI confirmed only the first and correctly reported uncertainty. All original sentinels survived.
 
-The embedded BuildKit version remains unconfirmed. These source fixtures leave rootless operation, the containerd image store, the reference engine, other unexecuted matrix cases and installed-release acceptance open. They do not establish supported native operation.
+Native coverage on these two drivers includes preview, local daemon admission, exact deletion, unselected isolation and already satisfied selections. Partial coverage includes wrong scope (initial mismatch), invalid selection (shared and active records), post-observation truth and native race (newly active record), partial results and cancellation (Ctrl-C after the second complete POST), and permissions (directory denial). The other variants of those cases are NOT RUN.
+
+Unverified locality including socket access with unreadable procfs, changed attestation, empty accounting, response failure, ambient inputs and unsupported scope are NOT RUN in these VMs. Rootless operation, the containerd image store, the reference engine and installed-release acceptance are also NOT RUN. The embedded BuildKit version remains unconfirmed. These source fixtures do not establish supported native operation.
 
 ### Acceptance matrix
 
