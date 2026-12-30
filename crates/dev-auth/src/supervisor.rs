@@ -327,10 +327,49 @@ impl Drop for WorkloadToolPlane {
     }
 }
 
-struct StrongBoundaryListener {
+/// Keep the listener open through cleanup. Its descriptor has a different
+/// inode from the socket entry in the private runtime directory.
+#[derive(Debug)]
+struct BoundSocket {
     listener: UnixListener,
     path: PathBuf,
+    identity: (u64, u64),
     owner_uid: u32,
+}
+
+impl BoundSocket {
+    fn bind(path: PathBuf) -> Result<Self> {
+        let listener = UnixListener::bind(&path)?;
+        let metadata = fs::symlink_metadata(&path).context("identify bound socket")?;
+        if !metadata.file_type().is_socket() {
+            bail!("bound socket path changed");
+        }
+        Ok(Self {
+            listener,
+            path,
+            identity: (metadata.dev(), metadata.ino()),
+            owner_uid: metadata.uid(),
+        })
+    }
+
+    fn owns(&self, metadata: &fs::Metadata) -> bool {
+        metadata.file_type().is_socket()
+            && metadata.uid() == self.owner_uid
+            && (metadata.dev(), metadata.ino()) == self.identity
+    }
+}
+
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        if fs::symlink_metadata(&self.path).is_ok_and(|metadata| self.owns(&metadata)) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StrongBoundaryListener {
+    socket: BoundSocket,
 }
 
 impl StrongBoundaryListener {
@@ -344,46 +383,33 @@ impl StrongBoundaryListener {
         let workloads = runtime.join("workloads");
         ensure_root_runtime_directory(&workloads, 0o755)?;
         let path = workloads.join(format!("{session_id}.sock"));
-        let listener = UnixListener::bind(&path).context("bind strong workload boundary socket")?;
+        let mut socket = BoundSocket::bind(path).context("bind strong workload boundary socket")?;
         nix::unistd::chown(
-            &path,
+            &socket.path,
             Some(nix::unistd::Uid::from_raw(owner_uid)),
             Some(nix::unistd::Gid::from_raw(owner_gid)),
         )
         .context("assign strong workload boundary socket")?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        socket.owner_uid = owner_uid;
+        Self::publish(socket, owner_gid)
+    }
+
+    fn publish(socket: BoundSocket, owner_gid: u32) -> Result<Self> {
+        fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o600))
             .context("publish strong workload boundary socket")?;
-        let metadata =
-            fs::symlink_metadata(&path).context("inspect strong workload boundary socket")?;
-        if !metadata.file_type().is_socket()
-            || metadata.file_type().is_symlink()
-            || metadata.uid() != owner_uid
+        let metadata = fs::symlink_metadata(&socket.path)
+            .context("inspect strong workload boundary socket")?;
+        if !socket.owns(&metadata)
             || metadata.gid() != owner_gid
             || metadata.mode() & 0o777 != 0o600
         {
-            let _ = fs::remove_file(&path);
             bail!("strong workload boundary socket has unsafe authority");
         }
-        listener
+        socket
+            .listener
             .set_nonblocking(true)
             .context("make strong workload boundary socket nonblocking")?;
-        Ok(Self {
-            listener,
-            path,
-            owner_uid,
-        })
-    }
-}
-
-impl Drop for StrongBoundaryListener {
-    fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path).is_ok_and(|metadata| {
-            metadata.file_type().is_socket()
-                && !metadata.file_type().is_symlink()
-                && metadata.uid() == self.owner_uid
-        }) {
-            let _ = fs::remove_file(&self.path);
-        }
+        Ok(Self { socket })
     }
 }
 
@@ -708,7 +734,7 @@ pub(crate) fn validate_pinned_mount_path(path: &Path) -> Result<String> {
     Ok(text.to_owned())
 }
 
-fn create_environment_listener(owner_uid: u32) -> Result<(UnixListener, PathBuf, Vec<u8>)> {
+fn create_environment_listener(owner_uid: u32) -> Result<(BoundSocket, Vec<u8>)> {
     let runtime_root = PathBuf::from(format!("/run/user/{owner_uid}"));
     validate_private_runtime_directory(&runtime_root, owner_uid)?;
     let handoff_root = runtime_root.join("dev-auth-v3");
@@ -719,21 +745,7 @@ fn create_environment_listener(owner_uid: u32) -> Result<(UnixListener, PathBuf,
     }
     validate_private_runtime_directory(&handoff_root, owner_uid)?;
     let path = handoff_root.join(format!("launch-{}.sock", random_session_id()?));
-    let listener = UnixListener::bind(&path).context("bind private workload handoff socket")?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        .context("protect workload handoff socket")?;
-    let metadata = fs::symlink_metadata(&path).context("inspect workload handoff socket")?;
-    if !metadata.file_type().is_socket()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != owner_uid
-        || metadata.mode() & 0o077 != 0
-    {
-        let _ = fs::remove_file(&path);
-        bail!("workload handoff socket has unsafe authority");
-    }
-    listener
-        .set_nonblocking(true)
-        .context("make workload handoff listener nonblocking")?;
+    let socket = bind_environment_socket(path, owner_uid)?;
     let mut environment = std::env::vars_os()
         .filter(|(name, _)| environment_name_is_safe(name))
         .collect::<BTreeMap<_, _>>();
@@ -741,17 +753,33 @@ fn create_environment_listener(owner_uid: u32) -> Result<(UnixListener, PathBuf,
     environment.remove(OsStr::new("USER"));
     environment.remove(OsStr::new("LOGNAME"));
     let frame = encode_workload_environment(&environment)?;
-    Ok((listener, path, frame))
+    Ok((socket, frame))
 }
 
+fn bind_environment_socket(path: PathBuf, owner_uid: u32) -> Result<BoundSocket> {
+    let socket = BoundSocket::bind(path).context("bind private workload handoff socket")?;
+    fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o600))
+        .context("protect workload handoff socket")?;
+    let metadata = fs::symlink_metadata(&socket.path).context("inspect workload handoff socket")?;
+    if !socket.owns(&metadata) || metadata.uid() != owner_uid || metadata.mode() & 0o077 != 0 {
+        bail!("workload handoff socket has unsafe authority");
+    }
+    socket
+        .listener
+        .set_nonblocking(true)
+        .context("make workload handoff listener nonblocking")?;
+    Ok(socket)
+}
+
+// Owning the socket here releases it when the handoff attempt returns.
 fn send_environment_to_supervisor(
-    listener: &UnixListener,
+    socket: BoundSocket,
     frame: &[u8],
     child: &mut Child,
 ) -> Result<UnixStream> {
     let started = Instant::now();
     loop {
-        match listener.accept() {
+        match socket.listener.accept() {
             Ok((mut stream, _)) => {
                 let credentials = getsockopt(&stream, sockopt::PeerCredentials)
                     .context("authenticate workload handoff receiver")?;
@@ -818,7 +846,7 @@ fn receive_workload_environment(
     if poll(&mut descriptors, PollTimeout::ZERO).context("poll workload environment sender")? != 0 {
         bail!("workload environment sender exited before handoff");
     }
-    let _ = fs::remove_file(path);
+    // The launcher owns the pathname and removes it after the handoff attempt.
     let environment = read_environment_frame(&mut stream)?;
     Ok((environment, stream))
 }
@@ -908,7 +936,7 @@ fn accept_strong_boundary(
 ) -> Result<(UnixStream, crate::linux_admission::LinuxPeerEvidence)> {
     let started = Instant::now();
     loop {
-        match boundary.listener.accept() {
+        match boundary.socket.listener.accept() {
             Ok((stream, _)) => {
                 let evidence = match crate::linux_admission::peer_evidence(&stream) {
                     Ok(evidence)
@@ -1128,7 +1156,7 @@ fn launch_via_native_helper(
     }
     let cwd = std::env::current_dir().context("read workload launch directory")?;
     let owner_uid = nix::unistd::Uid::effective().as_raw();
-    let (listener, environment_socket, environment_frame) = create_environment_listener(owner_uid)?;
+    let (socket, environment_frame) = create_environment_listener(owner_uid)?;
     let uid = owner_uid.to_string();
     let launcher_pid = std::process::id().to_string();
     let mut command = if enrolled {
@@ -1145,7 +1173,7 @@ fn launch_via_native_helper(
         .arg("--launcher-pid")
         .arg(launcher_pid)
         .arg("--environment-socket")
-        .arg(&environment_socket);
+        .arg(&socket.path);
     if let Some(privilege) = privilege {
         privilege
             .validate()
@@ -1155,11 +1183,18 @@ fn launch_via_native_helper(
             .arg(serde_json::to_string(privilege)?);
     }
     command.arg("--").args(arguments);
+    run_dispatcher(command, socket, &environment_frame)
+}
+
+fn run_dispatcher(
+    mut command: Command,
+    socket: BoundSocket,
+    environment_frame: &[u8],
+) -> Result<ExitStatus> {
     let mut child = command
         .spawn()
         .context(WorkloadLaunchFailure::DispatcherStart)?;
-    let handoff = send_environment_to_supervisor(&listener, &environment_frame, &mut child);
-    let _ = fs::remove_file(&environment_socket);
+    let handoff = send_environment_to_supervisor(socket, environment_frame, &mut child);
     let mut handoff = match handoff {
         Ok(handoff) => handoff,
         Err(error) => {
@@ -1953,7 +1988,7 @@ fn run_authorized_dispatcher(
             owner_gid: owner.gid.as_raw(),
             workload: workload_name,
             cwd,
-            boundary_socket: &boundary.path,
+            boundary_socket: &boundary.socket.path,
             executable: &executable,
             tool_bin: &tool_bin,
             arguments,
@@ -4140,6 +4175,92 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn launch_socket_is_removed_when_owner_validation_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("launch-test.sock");
+        let wrong_uid = nix::unistd::Uid::effective().as_raw() ^ 1;
+        let error = bind_environment_socket(path.clone(), wrong_uid).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "workload handoff socket has unsafe authority"
+        );
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[test]
+    fn strong_boundary_socket_is_removed_when_publication_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("boundary.sock");
+        let socket = BoundSocket::bind(path.clone()).unwrap();
+        // Exercise the real post-chown checks without changing any ownership.
+        let wrong_gid = fs::symlink_metadata(&path).unwrap().gid() ^ 1;
+        let error = StrongBoundaryListener::publish(socket, wrong_gid).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "strong workload boundary socket has unsafe authority"
+        );
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[test]
+    fn bound_socket_cleanup_preserves_another_socket_at_the_same_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("launch-test.sock");
+        let socket = BoundSocket::bind(path.clone()).unwrap();
+        fs::remove_file(&path).unwrap();
+        let replacement = UnixListener::bind(&path).unwrap();
+        drop(socket);
+        let _client = UnixStream::connect(&path).unwrap();
+        replacement.set_nonblocking(true).unwrap();
+        replacement.accept().unwrap();
+    }
+
+    #[test]
+    fn launch_socket_is_removed_when_the_dispatcher_cannot_start() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("launch-test.sock");
+        let socket =
+            bind_environment_socket(path.clone(), nix::unistd::Uid::effective().as_raw()).unwrap();
+        let mut command = Command::new(root.path().join("missing-dispatcher"));
+        command.env_clear();
+        let error = run_dispatcher(command, socket, &[]).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<WorkloadLaunchFailure>(),
+            Some(&WorkloadLaunchFailure::DispatcherStart)
+        );
+        assert!(!path.try_exists().unwrap());
+    }
+
+    #[test]
+    fn launch_socket_is_removed_after_one_early_dispatcher_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("launch-test.sock");
+        let socket =
+            bind_environment_socket(path.clone(), nix::unistd::Uid::effective().as_raw()).unwrap();
+        // Listing this test prints its name once per child without running it.
+        let name = "supervisor::tests::launch_socket_is_removed_after_one_early_dispatcher_exit";
+        let starts = root.path().join("starts");
+        let output = File::options()
+            .create_new(true)
+            .append(true)
+            .open(&starts)
+            .unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .current_dir(root.path())
+            .args(["--list", "--exact", name])
+            .stdout(output);
+        let error = run_dispatcher(command, socket, &[]).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<WorkloadLaunchFailure>(),
+            Some(&WorkloadLaunchFailure::DispatcherExitedBeforeHandoff)
+        );
+        assert_eq!(fs::read_to_string(starts).unwrap().matches(name).count(), 1);
+        assert!(!path.try_exists().unwrap());
+    }
 
     #[test]
     fn environment_handoff_wait_failure_keeps_exit_and_timeout_distinct() {
