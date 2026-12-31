@@ -164,7 +164,17 @@ On source `e97059c`, a debug build of Dev Cache 0.1.16 with `experimental-contai
 
 Native coverage on these two drivers includes preview, local daemon admission, exact deletion, unselected isolation and already satisfied selections. Partial coverage includes wrong scope (initial mismatch), invalid selection (shared and active records), post-observation truth and native race (newly active record), partial results and cancellation (Ctrl-C after the second complete POST), and permissions (directory denial). The other variants of those cases are NOT RUN.
 
-Other unverified locality cases, changed attestation, empty accounting, response failure, ambient inputs and unsupported scope are NOT RUN in these VMs. Rootless operation, the containerd image store, the reference engine and installed-release acceptance are also NOT RUN. The embedded BuildKit version remains unconfirmed. These source fixtures do not establish supported native operation.
+### Additional Docker 29.10.2 guest results
+
+The following runs used separate experimental debug builds. The linked reports identify the binaries and describe the checks for each run.
+
+| Guest | Observed behavior |
+| --- | --- |
+| [Rootful VFS, preview and refusal](https://github.com/FutureDevGuys/dev-tools/issues/41#issuecomment-8232509694) | Fifteen cases issued 24 reads and no prune requests. Ambient settings did not redirect preview. Selecting a shared record blocked the entire request. Podman preview and apply refused before contact. |
+| [Rootful VFS, changed socket](https://github.com/FutureDevGuys/dev-tools/issues/41#issuecomment-8246020497) | A socket change before pruning left all nine records intact. After one confirmed deletion the command reported that ID and 10 bytes reclaimed, then stopped. When the response [could not be confirmed](https://github.com/FutureDevGuys/dev-tools/issues/41#issuecomment-8246056424), the command reported uncertainty and claimed no deletion. |
+| [Rootless overlay2 and VFS](https://github.com/FutureDevGuys/dev-tools/issues/41#issuecomment-8247767834) | Both drivers passed preview, refusal, selected cleanup, repeat, interruption and socket-change checks. With a user-owned copy of the daemon, preview succeeded and apply returned exit 3. The binary reported no verified source revision. |
+
+These runs provide partial coverage of the [acceptance matrix](#acceptance-matrix). The containerd image store, the reference engine and installed-release acceptance remain unverified. The embedded BuildKit version remains unconfirmed. The command stays disabled in stable builds.
 
 ### Socket access without readable daemon identity
 
