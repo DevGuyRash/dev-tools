@@ -25,7 +25,6 @@
   - add a command that writes the default configuration;
   - use the shared update and release crates, then release the product;
   - move Update All's similar logic onto the same shared crate.
-- **Release Git authentication** ([#224](https://github.com/FutureDevGuys/dev-tools/issues/224)). Dev Auth 0.5.10 is installed. An approved release workload still needs to confirm HTTPS dry-run access without personal SSH. The local dispatcher stopped before workload handoff, so no GitHub authentication result was observed.
 - Dev Cache native container cache (#41) stays off by default. [Rootful and rootless Docker 29.10.2 guest results](../docs/dev-cache-native-cache.md#additional-docker-29102-guest-results) cover parts of the overlay2 and VFS matrix. Complete the remaining cases on an identifiable candidate and verify the signed installation. Podman 6.2.1 lacks selectable build-cache records.
 - WSL, macOS and managed Windows installation acceptance remain open.
 - **Windows readiness.** The owner: "dev tools things are definitely meant to be hermetic and non-bespoke to any OS or machine" and "Dev Tools: make Windows tests pass under Wine". The Windows test programs of the user-facing products now pass under Wine (1,107 passing; the 3 `update-all` package-authority tests need a Python helper and a source checkout, which Wine cannot supply). The Windows overlay contract requires cooperating writers. An external editor can still race the final path replacement after validation. Keep managed updates disabled until the native installation authority is qualified.

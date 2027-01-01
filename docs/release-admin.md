@@ -18,7 +18,21 @@ Create this reviewed TOML file outside the checkout. Supply absolute paths for t
 
 Run `release-admin set release-settings --output /absolute/path/to/host.toml` to create the template without overwriting an existing file. Replace all example values before use. A new private directory can be selected with `--workspace` without modifying the settings.
 
-The build uses the resolved signer. Publication retains the exact same-name workload launchers. For Dev Auth v3, use the admitted workload name for `signer_profile`. Check both origin URLs in the workload. Dev Auth 0.5.10 excludes personal SSH agents from workload Git. The one-command publisher requires `https://github.com/FutureDevGuys/dev-tools.git` for fetch and push. Before building and again at publication it checks workload admission, the repository URLs and ancestry against the current remote main. Fetch main before starting. Confirm write access with `git push --dry-run https://github.com/FutureDevGuys/dev-tools.git HEAD:refs/heads/dev-auth-access-check` inside the workload. This transport still awaits a successful workload dry run under #224. A personal shell's successful push does not establish workload access.
+The build uses the resolved signer. Publication retains the exact same-name workload launchers. For Dev Auth v3, use the admitted workload name for `signer_profile`.
+
+### Check release Git access
+
+From the checkout inside the approved release workload, use the exact `git_command` path from your host settings for all three commands below. The [settings template](../crates/release-admin/src/publication/settings.toml) uses `/usr/local/bin/git` for the Dev Auth launcher. The separate `git` setting selects the build executable.
+
+```sh
+/usr/local/bin/git remote get-url origin
+/usr/local/bin/git remote get-url --push origin
+/usr/local/bin/git push --dry-run https://github.com/FutureDevGuys/dev-tools.git HEAD:refs/heads/dev-auth-access-check
+```
+
+Both URLs must be `https://github.com/FutureDevGuys/dev-tools.git` for `set release`. Dev Auth 0.5.10 excludes personal SSH agents from workload Git. Expect the dry run to succeed without a personal login prompt or a remote branch change. Stop if Git asks for personal credentials. [The Dev Auth 0.5.10 workload check](https://github.com/FutureDevGuys/dev-tools/issues/224) verified this HTTPS path. A push from a personal shell cannot confirm workload access.
+
+Fetch main before starting the release. Before building and again at publication, the publisher checks workload admission, both repository URLs and ancestry against the current remote main.
 
 ## Individual operations
 
