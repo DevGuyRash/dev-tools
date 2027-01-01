@@ -10,18 +10,18 @@ use super::{
 use anyhow::{bail, Context, Result};
 use std::time::Duration;
 
-const LIST_URL: &str = "https://api.github.com/repos/FutureDevGuys/dev-tools/releases?per_page=100";
+const LIST_URL: &str = "https://api.github.com/repos/DevGuyRash/dev-tools/releases?per_page=100";
 const PAGE_LIMIT: u64 = 4 * 1024 * 1024;
 const PAGE_COUNT_LIMIT: u32 = 100;
 /// GitHub's page size when a URL does not choose one, and the most it returns.
 const DEFAULT_PAGE_SIZE: usize = 30;
 const LARGEST_PAGE_SIZE: usize = 100;
 
-/// Base of every published asset's canonical download URL.
+/// Base for fetching release metadata under the current repository owner.
 pub const PRODUCT_DOWNLOAD_BASE: &str =
-    "https://github.com/FutureDevGuys/dev-tools/releases/download/";
+    "https://github.com/DevGuyRash/dev-tools/releases/download/";
 
-/// The only place a signed product manifest may point its artifact.
+/// Signed manifests retain their original URL identity across the transfer.
 pub fn product_artifact_url_policy() -> ArtifactUrlPolicy {
     ArtifactUrlPolicy::GitHubRelease {
         owner: "FutureDevGuys".into(),

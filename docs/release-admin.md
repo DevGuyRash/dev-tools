@@ -30,13 +30,13 @@ release_git=/absolute/path/to/git
 "$release_git" remote get-url --push origin
 ```
 
-Check that both URLs are `https://github.com/FutureDevGuys/dev-tools.git`. Then run the push dry run in the same workload shell.
+Check that both URLs are `https://github.com/DevGuyRash/dev-tools.git`. Then run the push dry run in the same workload shell.
 
 ```sh
-"$release_git" push --dry-run https://github.com/FutureDevGuys/dev-tools.git HEAD:refs/heads/dev-auth-access-check
+"$release_git" push --dry-run https://github.com/DevGuyRash/dev-tools.git HEAD:refs/heads/dev-auth-access-check
 ```
 
-Dev Auth 0.5.10 excludes personal SSH agents from workload Git. Expect [a successful HTTPS dry run](https://github.com/FutureDevGuys/dev-tools/issues/224#issuecomment-8273244149) without a personal login prompt or a remote branch change. Stop if Git asks for personal credentials. A push from a personal shell cannot confirm workload access.
+Dev Auth 0.5.10 excludes personal SSH agents from workload Git. [Earlier access verification](https://github.com/DevGuyRash/dev-tools/issues/224#issuecomment-8273244149) predates the repository transfer. Keep publication blocked until the GitHub App and the release workload authorize the new owner and this HTTPS dry run succeeds without a personal login prompt or remote branch change. Stop if Git asks for personal credentials. A push from a personal shell cannot confirm workload access.
 
 Fetch main before starting the release. Before building and again at publication, `set release --publish` checks workload admission, both repository URLs and ancestry against the current remote main.
 
