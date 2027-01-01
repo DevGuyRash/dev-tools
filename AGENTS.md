@@ -26,6 +26,6 @@ Verify a change by running the product the way its users will, then the tests th
 
 Tests SHALL create the files, environment, and fake providers they need in private temporary locations, and SHALL pass unchanged on any supported host, independent of the developer's home directory, accounts, installed tools, credentials, network, and root access.
 
-# Work State
+# Open Work
 
-Keep the work state in `context/state.md`: each unfinished item or active risk in a line or two, naming what remains, where its work lives (branch, pull request), and what it waits on. Remove resolved items.
+Track unfinished work and active risks as [GitHub issues](https://github.com/DevGuyRash/dev-tools/issues): what remains, where its work lives (branch, worktree, pull request) and what it waits on. Search for an existing issue first, and close it when the work is done. Don't keep a status or state file in the repository. Keep lasting rules, limits and decisions in the document or ADR that owns them. This repository is public, so leave private machine names, addresses, home folder paths and account details out of issues.

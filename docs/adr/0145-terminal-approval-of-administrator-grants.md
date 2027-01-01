@@ -6,7 +6,7 @@ owner: dev-auth
 # ADR 0145: A new administrator grant is approved in the requester's terminal unless the caller chooses the session agent
 
 status: proposed
-verification: hermetic source tests pass; native acceptance pending
+verification: hermetic source tests pass; native Linux checks passed on one KDE desktop
 
 ## Context
 
@@ -95,4 +95,4 @@ The hermetic tests take their expected values from this record and need no root,
 - the `approval_required` result: `error_kind`, exit 3, `changed` false, the conditional `command` scope guidance, the `session` message that does not advise `session`, and the `--non-interactive` message that does not advise an agent; and the `incompatible_service` result;
 - the option on `request`, `run` and `privilege run` only, its default and values in help, its refusal on `delegate` and for unknown values, its presence in generated completions and `--non-interactive` for each value.
 
-Native acceptance remains pending: a real request from a terminal prompts there with a desktop agent running; a request from `systemd-run --user --pipe` ends with `approval_required` and shows no dialog; the same request with `--approval-agent session` shows the desktop dialog; and a workload launch from the desktop still prompts. The hermetic tests do not call PolicyKit, so they do not show how a given PolicyKit version answers a call without `AllowUserInteraction`. This record relies on its documented behavior, and the native check is what establishes it.
+Native checks on one Linux desktop with Dev Auth 0.5.7, the last of them on 2026-11-28: a foreground terminal request prompted in that terminal while KDE's agent was running, and the agent logged no activity. A request from `systemd-run --user --pipe` returned `approval_required` with exit 3 in 44 ms; the journal recorded `interactive=false challenge=true`, no desktop agent activity and no grant. A request without a terminal that passed `--approval-agent session` showed the KDE dialog and issued the grant. A workload launch from the desktop still prompted, during the 0.5.7 release. The hermetic tests do not call PolicyKit, so they do not show how a given PolicyKit version answers a call without `AllowUserInteraction`. This record relies on its documented behavior, and the native check is what establishes it.
