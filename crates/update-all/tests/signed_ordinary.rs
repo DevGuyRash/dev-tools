@@ -28,8 +28,9 @@ mod fixture {
     use wait_timeout::ChildExt;
 
     const PRODUCTS: [&str; 4] = ["update-all", "dev-cache", "sync-configs", "skills-sync"];
-    const LIST: &str = "https://api.github.com/repos/FutureDevGuys/dev-tools/releases?per_page=3";
+    const LIST: &str = "https://api.github.com/repos/DevGuyRash/dev-tools/releases?per_page=3";
     const ROOT: &str = "SIGNED_ORDINARY_FIXTURE";
+    const SIGNED_BASE: &str = "https://github.com/FutureDevGuys/dev-tools/releases/download/";
 
     fn public(key: &SigningKey) -> String {
         key.verifying_key()
@@ -64,6 +65,7 @@ mod fixture {
         } else {
             let rest = url
                 .strip_prefix(dev_tools_release::PRODUCT_DOWNLOAD_BASE)
+                .or_else(|| url.strip_prefix(SIGNED_BASE))
                 .unwrap()
                 .replace("%2F", "/");
             assert!(!rest.contains("..") && !rest.starts_with('/'));
@@ -106,7 +108,7 @@ mod fixture {
         let manifest = json!({"schema":"dev-tools-product-v2","product":product,
             "generation":generation,"version":version,"engine_protocol":1,
             "source_commit":"b".repeat(40),"artifacts":{"linux-x86_64":{
-                "url":format!("{}{product}%2Fv{version}/{filename}",dev_tools_release::PRODUCT_DOWNLOAD_BASE),
+                "url":format!("{SIGNED_BASE}{product}%2Fv{version}/{filename}"),
                 "length":binary.len(),"sha256":format!("{:x}",Sha256::digest(&binary))}}});
         for (name, data) in [
             (

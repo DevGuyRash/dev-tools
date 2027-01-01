@@ -791,11 +791,11 @@ fn the_published_list_is_used_and_a_release_listed_without_assets_stays_the_newe
     .unwrap();
     assert_eq!(
         requested,
-        ["https://api.github.com/repos/FutureDevGuys/dev-tools/releases?per_page=100"]
+        ["https://api.github.com/repos/DevGuyRash/dev-tools/releases?per_page=100"]
     );
     assert_eq!(selected.version.to_string(), "0.1.10");
-    assert_eq!(selected.root_url, "https://github.com/FutureDevGuys/dev-tools/releases/download/dev-cache%2Fv0.1.10/dev-tools-root.json");
-    assert_eq!(selected.manifest_url, "https://github.com/FutureDevGuys/dev-tools/releases/download/dev-cache%2Fv0.1.10/dev-cache-stable.json");
+    assert_eq!(selected.root_url, "https://github.com/DevGuyRash/dev-tools/releases/download/dev-cache%2Fv0.1.10/dev-tools-root.json");
+    assert_eq!(selected.manifest_url, "https://github.com/DevGuyRash/dev-tools/releases/download/dev-cache%2Fv0.1.10/dev-cache-stable.json");
 }
 
 #[test]

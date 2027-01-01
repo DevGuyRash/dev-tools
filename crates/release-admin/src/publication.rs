@@ -45,7 +45,7 @@ const MAX_PRODUCTS: usize = 16;
 #[cfg(target_os = "linux")]
 pub(crate) mod recipe;
 
-const REPOSITORY: &str = "FutureDevGuys/dev-tools";
+const REPOSITORY: &str = "DevGuyRash/dev-tools";
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum PublishFormat {
@@ -1076,7 +1076,7 @@ mod tests {
                 fail_create_after_publication: false,
                 corrupt_anonymous_download: false,
                 admitted: true,
-                remote_url: "git@github.com:FutureDevGuys/dev-tools.git".into(),
+                remote_url: "git@github.com:DevGuyRash/dev-tools.git".into(),
                 merged: true,
             }
         }
