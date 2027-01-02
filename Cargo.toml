@@ -30,7 +30,7 @@ repository = "https://github.com/DevGuyRash/dev-tools"
 
 [workspace.dependencies]
 base64 = "0.23"
-ed25519-dalek = { version = "2", features = ["pem", "pkcs8"] }
+ed25519-dalek = { version = "3", features = ["pem", "pkcs8"] }
 sha2 = "0.10"
 signature = "2"
 
