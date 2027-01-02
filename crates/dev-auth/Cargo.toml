@@ -24,7 +24,7 @@ dev-tools-secret = { path = "../dev-tools-secret" }
 dev-tools-update = { path = "../dev-tools-update" }
 ed25519-dalek.workspace = true
 fs2 = "0.4"
-jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 keyring = "4.1.6"
 rsa = { version = "0.9.10", default-features = false, features = ["pem", "std"] }
 rustix = { version = "1", features = ["fs", "process", "net"] }
