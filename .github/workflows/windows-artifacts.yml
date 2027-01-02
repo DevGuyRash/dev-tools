@@ -147,7 +147,7 @@ jobs:
           cargo "+$env:RUST_VERSION" test --locked --target $env:BUILD_TARGET -p sync-configs --test overlay_contracts --test standalone_contracts
           cargo "+$env:RUST_VERSION" test --locked --target $env:BUILD_TARGET -p sync-configs --lib overlay::transaction::sys::tests::
           cargo "+$env:RUST_VERSION" test --locked --target $env:BUILD_TARGET -p update-all --lib tasks::windows_tests::
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-x86_64-${{ github.sha }}
           path: target/windows-candidates/*.exe
