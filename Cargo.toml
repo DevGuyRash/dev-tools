@@ -32,7 +32,7 @@ repository = "https://github.com/DevGuyRash/dev-tools"
 base64 = "0.23"
 ed25519-dalek = { version = "2", features = ["pem", "pkcs8"] }
 sha2 = "0.10"
-signature = "2"
+signature = "3"
 
 # Native setup/recovery tests verify full executable identities repeatedly.
 # Optimize the SHA implementation on development builds too, including CPUs
